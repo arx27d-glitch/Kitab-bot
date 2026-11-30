@@ -126,13 +126,20 @@ AUTO_INDEX_ON_START = env_bool("AUTO_INDEX_ON_START", "true")
 # If the bot can't post in the DB channel, give the last message id here for scanning
 DB_LAST_MESSAGE_ID = int(env("DB_LAST_MESSAGE_ID", "0") or 0)
 
-BOT_NAME = env("BOT_NAME", "MOVIE HUB ☆ Bot")
+BOT_NAME = env("BOT_NAME", "MOVIE HUB Bot")
 OWNER_USERNAME = env("OWNER_USERNAME").lstrip("@")
 SUPPORT_USERNAME = env("SUPPORT_USERNAME").lstrip("@")
 UPDATES_CHANNEL = env("UPDATES_CHANNEL").lstrip("@")
 START_PIC = env("START_PIC")  # optional default welcome photo (admin can override with /setstart)
 
-AUTO_DELETE_SECONDS = int(env("AUTO_DELETE_SECONDS", "300"))  # 300 = 5 minutes, 0 = off
+# Shown in the About page ("CREATOR") and in every file caption ("Powered by ...")
+CREATOR_NAME = env("CREATOR_NAME", "AR/Axiom")
+BOT_VERSION = env("BOT_VERSION", "v2.5.0 [Beta]")
+HOSTED_ON = env("HOSTED_ON", "RAILWAY")
+
+# AUTO DELETE = 2 minutes (fixed here, the AUTO_DELETE_SECONDS variable of Railway/.env is not used any more).
+# Search results, files, info cards ... are deleted after this time. 0 = off.
+AUTO_DELETE_SECONDS = 120
 RESULTS_PER_PAGE = int(env("RESULTS_PER_PAGE", "8"))
 
 # ---- Movie info + poster (free APIs without a key, see moviedb.py. TMDB is not used any more)
@@ -289,22 +296,22 @@ def human(size) -> str:
 def file_icon(title: str) -> str:
     t = (title or "").lower()
     if t.endswith(".pdf"):
-        return "♡"
+        return "📕"
     if t.endswith((".epub", ".mobi", ".azw3")):
-        return "♧"
+        return "📚"
     if t.endswith((".doc", ".docx", ".odt")):
-        return "◇"
+        return "📄"
     if t.endswith((".ppt", ".pptx")):
-        return "♤"
+        return "📊"
     if t.endswith((".txt", ".rtf")):
-        return "□"
+        return "📝"
     if t.endswith((".zip", ".rar", ".7z")):
-        return "¤"
+        return "🗜"
     if t.endswith((".mp4", ".mkv", ".avi", ".mov", ".webm")):
-        return "☆"
+        return "🎬"
     if t.endswith((".mp3", ".m4a", ".ogg", ".wav", ".flac")):
-        return "♪"
-    return "☆"
+        return "🎵"
+    return "📁"
 
 
 def tagged(title: str) -> str:
@@ -354,6 +361,56 @@ def fmt_uptime(seconds: float) -> str:
 
 def minutes() -> int:
     return max(AUTO_DELETE_SECONDS // 60, 1)
+
+
+# ---- premium message style: Telegram quote blocks (the pink-bar boxes) + "Powered by" line
+def quote(text: str, expandable: bool = False) -> str:
+    """Wraps text in a Telegram quote block. expandable=True = long block that the user can open/close."""
+    return f"<blockquote expandable>{text}</blockquote>" if expandable else f"<blockquote>{text}</blockquote>"
+
+
+def owner_link(label: str = None) -> str:
+    """Creator name, a link to the owner when OWNER_USERNAME is set."""
+    label = esc(label or CREATOR_NAME)
+    if OWNER_USERNAME:
+        return f'<a href="https://t.me/{OWNER_USERNAME}">{label}</a>'
+    return label
+
+
+# small own texts for the premium style (English is used when a language has no entry)
+PT = {
+    "en": {
+        "vlc": "Use VLC Player to avoid sound issues &amp; switch languages",
+        "powered": "Powered by",
+        "join": "Join channel",
+    },
+    "hi": {
+        "vlc": "आवाज़ की दिक्कत से बचने और भाषा बदलने के लिए VLC Player इस्तेमाल करें",
+        "powered": "Powered by",
+        "join": "चैनल जॉइन करें",
+    },
+}
+
+
+def ptr(lang: str, key: str) -> str:
+    return PT.get(lang, {}).get(key) or PT["en"][key]
+
+
+def powered_by(lang: str = "en") -> str:
+    """'⚡ Powered by AR/Axiom · Join channel' quote block (shown in files, welcome, about)."""
+    text = f"⚡ {ptr(lang, 'powered')} <b>{owner_link()}</b>"
+    if UPDATES_CHANNEL:
+        text += f' · <b><a href="https://t.me/{UPDATES_CHANNEL}">{ptr(lang, "join")}</a></b>'
+    return quote(text)
+
+
+def audio_tags(langs) -> str:
+    """{'hin', 'kan'} -> '#Hindi #Kannada' (in the order of quality.LANG_ORDER)."""
+    return " ".join("#" + LANG_NAMES[c].replace(" ", "") for c in LANG_ORDER if c in langs)
+
+
+def rank_icon(i: int) -> str:
+    return {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"{i}.")
 
 
 # ----------------------------------------------------------------------------
@@ -517,14 +574,16 @@ async def log_start(client: Client, user, is_new: bool):
     ist = timezone(timedelta(hours=5, minutes=30))
     when = datetime.now(ist).strftime("%d %b %Y, %I:%M %p IST")
     text = (
-        ("♡ <b>New User Started The Bot</b>\n" if is_new else "♧ <b>User Started The Bot</b>\n")
+        ("🆕 <b>New User Started The Bot</b>\n" if is_new else "👋 <b>User Started The Bot</b>\n")
         + LINE
-        + f"\n♧ Name: {user.mention}\n"
-        f"¤ ID: <code>{user.id}</code>\n"
-        f"◇ Username: {('@' + esc(user.username)) if user.username else 'none'}\n"
-        f"□ Time: {when}\n"
-        f"☆ Total users: <b>{await store.count_users()}</b>\n"
-        + LINE
+        + "\n"
+        + quote(
+            f"👤 <b>Name</b> : {user.mention}\n"
+            f"🆔 <b>ID</b> : <code>{user.id}</code>\n"
+            f"🔗 <b>Username</b> : {('@' + esc(user.username)) if user.username else 'none'}\n"
+            f"🕒 <b>Time</b> : {when}\n"
+            f"👥 <b>Total users</b> : <b>{await store.count_users()}</b>"
+        )
     )
     group_text(LOG_GROUP, text)
 
@@ -569,7 +628,7 @@ def now_ist() -> str:
 
 def user_tag(user) -> str:
     uname = f"@{esc(user.username)}" if user.username else "no username"
-    return f"♧ {user.mention} ┃ {uname}\n¤ ID: <code>{user.id}</code>"
+    return f"👤 {user.mention} ┃ {uname}\n🆔 ID: <code>{user.id}</code>"
 
 
 _NO_CAPTION_TYPES = ("sticker", "video_note", "contact", "location", "venue", "poll", "dice", "game")
@@ -581,17 +640,17 @@ def mirror_user_message(m: Message):
         return
     head = user_tag(m.from_user)
     if m.text:
-        body = f"{head}\n{LINE}\n{esc(m.text)[:3500]}"
+        body = f"{head}\n{LINE}\n💬 {esc(m.text)[:3500]}"
         enqueue_group(lambda: app.send_message(AUTO_GROUP, body, link_preview_options=NO_PREVIEW))
         return
     kind = str(m.media.name).lower().replace("_", " ") if m.media else "message"
     if any(getattr(m, t, None) for t in _NO_CAPTION_TYPES):
-        note = f"{head}\n{LINE}\n◇ sent a <b>{kind}</b>"
+        note = f"{head}\n{LINE}\n📎 sent a <b>{kind}</b>"
         enqueue_group(lambda: app.send_message(AUTO_GROUP, note, link_preview_options=NO_PREVIEW))
         enqueue_group(lambda: m.copy(AUTO_GROUP))
         return
     cap = esc(m.caption)[:700] if m.caption else ""
-    caption = f"{head}\n{LINE}\n◇ <b>{kind}</b>" + (f"\n{cap}" if cap else "")
+    caption = f"{head}\n{LINE}\n📎 <b>{kind}</b>" + (f"\n{cap}" if cap else "")
     enqueue_group(lambda: m.copy(AUTO_GROUP, caption=caption))
 
 
@@ -613,19 +672,17 @@ def log_movie_request(user, query: str, explicit: bool = False):
         for k in sorted(_req_seen, key=_req_seen.get)[:1500]:
             _req_seen.pop(k, None)
     head = (
-        "♤ <b>Movie Request</b> ┃ ✓ <b>Saved, the user gets a message when it is added</b>\n"
+        "📝 <b>Movie Request</b> ┃ ✅ <b>Saved, the user gets a message when it is added</b>\n"
         if explicit
-        else "☆ <b>Movie Request</b> ┃ ✗ <b>Not Available</b>\n"
+        else "📝 <b>Movie Request</b> ┃ ❌ <b>Not Available</b>\n"
     )
     group_text(
         AUTO_GROUP,
         head
         + LINE
         + f"\n{user_tag(user)}\n"
-        f"□ Requested: <i>{esc(query[:100])}</i>\n"
-        f"◇ Time: {now_ist()}\n"
-        + LINE
-        + "\n♤ <i>Reply to this message with</i> <code>/sent your text</code> "
+        + quote(f"🎬 <b>Requested</b> : <i>{esc(query[:100])}</i>\n🕒 <b>Time</b> : {now_ist()}")
+        + "\n💡 <i>Reply to this message with</i> <code>/sent your text</code> "
         "<i>(or send a file with the caption</i> <code>/sent</code><i>) to answer this user.</i>",
     )
 
@@ -635,12 +692,14 @@ def log_file_sent(user, title: str, size: int):
         return
     group_text(
         AUTO_GROUP,
-        "✓ <b>File Sent To This User</b>\n"
+        "✅ <b>File Sent To This User</b>\n"
         + LINE
         + f"\n{user_tag(user)}\n"
-        f"{file_icon(title)} <b>{esc(title[:150])}</b>\n"
-        f"□ Size: <b>{human(size)}</b>\n"
-        f"◇ Time: {now_ist()}",
+        + quote(
+            f"{file_icon(title)} <b>{esc(title[:150])}</b>\n"
+            f"💾 <b>Size</b> : <b>{human(size)}</b>\n"
+            f"🕒 <b>Time</b> : {now_ist()}"
+        ),
     )
 
 
@@ -663,7 +722,7 @@ def safe(fn):
             key = (fn.__name__, type(e).__name__, str(e)[:80])
             if time.time() - _err_seen.get(key, 0) > 300:
                 _err_seen[key] = time.time()
-                card = f"▲ <b>Error in {esc(fn.__name__)}</b>\n{esc(type(e).__name__)}: {esc(str(e)[:400])}\n◇ {now_ist()}"
+                card = f"⚠️ <b>Error in {esc(fn.__name__)}</b>\n{esc(type(e).__name__)}: {esc(str(e)[:400])}\n🕒 {now_ist()}"
                 try:
                     await notify_admins(card)
                 except Exception:
@@ -717,12 +776,17 @@ def schedule_file_delete(client: Client, sent: Message, user, lang: str, msg_id:
         try:
             await client.send_message(
                 user.id,
-                f"✗ <b>{tr(lang, 'a_deleted')}</b>\n"
+                f"🗑 <b>{tr(lang, 'a_deleted')}</b>\n"
                 + LINE
-                + f"\n{file_icon(title)} {esc(tagged(title)[:150])}\n"
-                f"◇ {tr(lang, 'f_autodel', minutes=minutes())}",
+                + "\n"
+                + quote(
+                    f"{file_icon(title)} {esc(tagged(title)[:150])}\n"
+                    f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}"
+                )
+                + "\n"
+                + powered_by(lang),
                 reply_markup=InlineKeyboardMarkup(
-                    [[btn(f"↻ {tr(lang, 'b_again')}", GREEN, callback_data=f"again|{msg_id}")]]
+                    [[btn(f"🔄 {tr(lang, 'b_again')}", GREEN, callback_data=f"again|{msg_id}")]]
                 ),
                 link_preview_options=NO_PREVIEW,
             )
@@ -827,10 +891,14 @@ async def set_lang(user_id: int, code: str):
 
 def lang_pick_text() -> str:
     return (
-        "◇ <b>Choose your language</b>\n"
-        f"◇ <b>{tr('hi', 'lang_title')}</b>\n"
-        f"◇ <b>{tr('ar', 'lang_title')}</b>\n"
-        f"◇ <b>{tr('ru', 'lang_title')}</b>"
+        "🌐 <b>Choose your language</b>\n"
+        + LINE
+        + "\n"
+        + quote(
+            f"🌍 <b>{tr('hi', 'lang_title')}</b>\n"
+            f"🌍 <b>{tr('ar', 'lang_title')}</b>\n"
+            f"🌍 <b>{tr('ru', 'lang_title')}</b>"
+        )
     )
 
 
@@ -848,7 +916,7 @@ def lang_keyboard():
 
 
 # ----------------------------------------------------------------------------
-# UI: texts + buttons
+# UI: texts + buttons (premium style: emoji + quote blocks)
 # ----------------------------------------------------------------------------
 def welcome_text(user, lang: str = "en") -> str:
     if START_TEXT_ENV:  # a custom text from .env is used for every language
@@ -859,121 +927,147 @@ def welcome_text(user, lang: str = "en") -> str:
             minutes=minutes(),
         )
     return (
-        f"◇ <b>{esc(BOT_NAME)}</b> ◇\n"
+        f"✨ <b>{esc(BOT_NAME)}</b> ✨\n"
         + LINE
-        + f"\n♡ {tr(lang, 'hello', mention=user.mention)}\n\n"
-        f"☆ {tr(lang, 'send_name')}\n\n"
-        f"┏ ¤ <b>{tr(lang, 'f_search')}</b>\n"
-        f"┣ □ <b>{tr(lang, 'f_delivery')}</b>\n"
-        f"┣ ★ <b>{tr(lang, 'f_info')}</b>\n"
-        f"┗ ◇ {tr(lang, 'f_autodel', minutes=minutes())}\n"
-        + LINE
-        + f"\n♤ <i>{tr(lang, 'tip')}</i> <code>Coolie </code>"
+        + f"\n👋 {tr(lang, 'hello', mention=user.mention)}\n\n"
+        + quote(
+            f"🔍 <b>{tr(lang, 'f_search')}</b>\n"
+            f"📥 <b>{tr(lang, 'f_delivery')}</b>\n"
+            f"⭐ <b>{tr(lang, 'f_info')}</b>\n"
+            f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}"
+        )
+        + f"\n🎬 {tr(lang, 'send_name')}\n\n"
+        f"💡 <i>{tr(lang, 'tip')}</i> <code>Coolie </code>\n"
+        + powered_by(lang)
     )
 
 
 def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
     text = (
-        f"☆ <b>{tr(lang, 'how_title')}</b>\n"
+        f"📖 <b>{tr(lang, 'how_title')}</b>\n"
         + LINE
-        + f"\n1. {tr(lang, 'step1')}\n"
-        f"2. {tr(lang, 'step2')}\n"
-        f"3. {tr(lang, 'step3', minutes=minutes())}\n"
-        + LINE
-        + f"\n♤ <b>{tr(lang, 'tips_title')}</b>\n"
-        f"• {tr(lang, 'tip1')}\n"
-        f"• {tr(lang, 'tip2')}\n"
-        f"• {tr(lang, 'tip3')}\n"
-        f"• {tr(lang, 'tip4')} <code>KGF </code>"
+        + "\n"
+        + quote(
+            f"1️⃣ {tr(lang, 'step1')}\n"
+            f"2️⃣ {tr(lang, 'step2')}\n"
+            f"3️⃣ {tr(lang, 'step3', minutes=minutes())}"
+        )
+        + f"\n💡 <b>{tr(lang, 'tips_title')}</b>\n"
+        + quote(
+            f"• {tr(lang, 'tip1')}\n"
+            f"• {tr(lang, 'tip2')}\n"
+            f"• {tr(lang, 'tip3')}\n"
+            f"• {tr(lang, 'tip4')} <code>KGF </code>"
+        )
     )
-    text += f"\n\n✦ <b>{tr(lang, 'cmds_title')}</b>\n" + LINE + "\n" + tr(lang, "help_cmds")
+    text += f"\n✨ <b>{tr(lang, 'cmds_title')}</b>\n" + quote(tr(lang, "help_cmds"))
     if is_admin:  # admin / owner commands stay in English
         text += (
-            "\n\n♛ <b>Admin Commands</b>\n"
-            + LINE
-            + "\n/stats - bot statistics\n"
-            "/broadcast - message everyone (reply to a message or add text)\n"
-            "/index - index new files (<code>/index full</code> = full scan)\n"
-            "/addchannel - add a force-join channel\n"
-            "/delchannel - remove a channel\n"
-            "/channels - list channels and their status\n"
-            "/setstart - set the start image (send a photo with caption or reply to a photo)\n"
-            "/delstart - remove the start image\n"
-            "/admins - list admins\n"
-            "/diag - check the bot (database, channels, movie info API, sending a test file)\n"
-            "/logs - send the latest logs + all errors to the log group (<code>/logs 800</code>, <code>/logs errors</code>)\n"
-            "/ban /unban /banned - block a user from the bot (reply, id or @username)\n"
-            "/ping - is the bot alive\n"
-            "/sent - send a message/file to a user (<code>/sent user_id text</code>, or reply to a file)\n"
-            "/addpremium - give premium (<code>/addpremium user_id 30</code> = 30 days, or reply to the user)\n"
-            "/delpremium - remove premium\n"
-            "/premiums - list premium users\n"
-            "/requests - most requested movies that are not in the library"
+            "\n👑 <b>Admin Commands</b>\n"
+            + quote(
+                "/stats - bot statistics\n"
+                "/broadcast - message everyone (reply to a message or add text)\n"
+                "/index - index new files (<code>/index full</code> = full scan)\n"
+                "/addchannel - add a force-join channel\n"
+                "/delchannel - remove a channel\n"
+                "/channels - list channels and their status\n"
+                "/setstart - set the start image (send a photo with caption or reply to a photo)\n"
+                "/delstart - remove the start image\n"
+                "/admins - list admins\n"
+                "/diag - check the bot (database, channels, movie info API, sending a test file)\n"
+                "/logs - send the latest logs + all errors to the log group (<code>/logs 800</code>, <code>/logs errors</code>)\n"
+                "/ban /unban /banned - block a user from the bot (reply, id or @username)\n"
+                "/ping - is the bot alive\n"
+                "/sent - send a message/file to a user (<code>/sent user_id text</code>, or reply to a file)\n"
+                "/addpremium - give premium (<code>/addpremium user_id 30</code> = 30 days, or reply to the user)\n"
+                "/delpremium - remove premium\n"
+                "/premiums - list premium users\n"
+                "/requests - most requested movies that are not in the library",
+                expandable=True,
+            )
         )
     if is_owner:
         text += (
-            "\n\n♔ <b>Owner Commands</b>\n"
-            + LINE
-            + "\n/addadmin - add an admin\n"
-            "/deladmin - remove an admin\n"
-            "/del - delete a file from the database (<code>/del name</code> or <code>/del id</code>)\n"
-            "/dbset - set the database channel (<code>/dbset -100...</code>)"
+            "\n🔱 <b>Owner Commands</b>\n"
+            + quote(
+                "/addadmin - add an admin\n"
+                "/deladmin - remove an admin\n"
+                "/del - delete a file from the database (<code>/del name</code> or <code>/del id</code>)\n"
+                "/dbset - set the database channel (<code>/dbset -100...</code>)",
+                expandable=True,
+            )
         )
     return text
 
 
 async def about_text(lang: str = "en") -> str:
+    """About page in the same style as the reference bot: ▸ MY NAME / CREATOR / LIBRARY ... in a quote block."""
     files = await store.count_files()
     users = await store.count_users()
-    text = (
-        f"¤ <b>{esc(BOT_NAME)}</b> ┃ {tr(lang, 'about_title')}\n"
-        + LINE
-        + f"\n☆ {tr(lang, 'files')}: <b>{files}</b>\n"
-        f"♧ {tr(lang, 'users')}: <b>{users}</b>\n"
-        f"◇ {tr(lang, 'f_autodel', minutes=minutes())}\n"
-    )
+    database = "MONGO DB" if store.persistent else "SQLITE"
+    lines = [
+        f"▸ <b>MY NAME</b> : {esc(BOT_NAME)}",
+        f"▸ <b>CREATOR</b> : <b>{owner_link()}</b>",
+        "▸ <b>LIBRARY</b> : PYROGRAM",
+        "▸ <b>LANGUAGE</b> : PYTHON",
+        f"▸ <b>DATA BASE</b> : {database}",
+        f"▸ <b>HOSTED ON</b> : {esc(HOSTED_ON.upper())}",
+        f"▸ <b>BUILD STATUS</b> : {esc(BOT_VERSION)}",
+    ]
     if BOT_USERNAME:
-        text += f"♧ Bot: @{BOT_USERNAME}\n"
-    if OWNER_USERNAME:
-        text += f"♡ {tr(lang, 'b_owner')}: @{esc(OWNER_USERNAME)}\n"
-    text += LINE + f"\n♡ <i>{tr(lang, 'motto')}</i>"
-    return text
+        lines.insert(1, f"▸ <b>USERNAME</b> : @{BOT_USERNAME}")
+    return (
+        f"ℹ️ <b>{tr(lang, 'about_title')}</b>\n"
+        + LINE
+        + "\n"
+        + quote("\n".join(lines))
+        + "\n"
+        + quote(
+            f"📁 <b>{tr(lang, 'files')}</b> : <b>{files}</b>  ┃  👥 <b>{tr(lang, 'users')}</b> : <b>{users}</b>\n"
+            f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}"
+        )
+        + f"\n❤️ <i>{tr(lang, 'motto')}</i>\n"
+        + powered_by(lang)
+    )
 
 
 def link_buttons(lang: str = "en"):
     row = []
     if UPDATES_CHANNEL:
-        row.append(InlineKeyboardButton(f"◇ {tr(lang, 'b_updates')}", url=f"https://t.me/{UPDATES_CHANNEL}"))
+        row.append(InlineKeyboardButton(f"📢 {tr(lang, 'b_updates')}", url=f"https://t.me/{UPDATES_CHANNEL}"))
     if SUPPORT_USERNAME:
-        row.append(btn(f"♡ {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}"))
+        row.append(btn(f"💬 {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}"))
     return row
 
 
 def home_keyboard(lang: str = "en"):
     rows = [
         [
-            btn(f"☆ {tr(lang, 'b_help')}", BLUE, callback_data="help"),
-            btn(f"¤ {tr(lang, 'b_about')}", GREEN, callback_data="about"),
+            btn(f"📖 {tr(lang, 'b_help')}", BLUE, callback_data="help"),
+            btn(f"ℹ️ {tr(lang, 'b_about')}", GREEN, callback_data="about"),
         ],
-        [btn(f"✦ {tr(lang, 'b_trending')}", GREEN, callback_data="trend")],
+        [
+            btn(f"🔥 {tr(lang, 'b_trending')}", GREEN, callback_data="trend"),
+            btn(f"💎 {tr(lang, 'plan_title')}", BLUE, callback_data="plan"),
+        ],
     ]
     links = link_buttons(lang)
     if links:
         rows.append(links)
     if OWNER_USERNAME:
-        rows.append([btn(f"♤ {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}")])
-    rows.append([InlineKeyboardButton(f"◇ {tr(lang, 'b_lang')}", callback_data="lang")])
+        rows.append([btn(f"👑 {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}")])
+    rows.append([InlineKeyboardButton(f"🌐 {tr(lang, 'b_lang')}", callback_data="lang")])
     return InlineKeyboardMarkup(rows)
 
 
 def back_keyboard(lang: str = "en"):
-    return InlineKeyboardMarkup([[InlineKeyboardButton(f"□ {tr(lang, 'b_home')}", callback_data="home")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")]])
 
 
 def file_keyboard(lang: str = "en"):
     row = link_buttons(lang)
     if OWNER_USERNAME:
-        row.append(btn(f"♤ {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}"))
+        row.append(btn(f"👑 {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}"))
     return InlineKeyboardMarkup([row]) if row else None
 
 
@@ -1028,18 +1122,18 @@ async def join_view(missing, lang: str = "en"):
         text = JOIN_TEXT_ENV
     else:
         text = (
-            f"□ <b>{tr(lang, 'locked')}</b>\n"
+            f"🔒 <b>{tr(lang, 'locked')}</b>\n"
             + LINE
-            + f"\n{tr(lang, 'join_msg', n=len(missing))}\n\n"
-            f"□ {tr(lang, 'progress')}: {progress_bar(joined, total)} <b>{joined}/{total}</b>\n"
-            + LINE
-            + f"\n{tr(lang, 'after_join')}"
+            + "\n"
+            + quote(f"{tr(lang, 'join_msg', n=len(missing))}")
+            + f"\n📊 {tr(lang, 'progress')}: {progress_bar(joined, total)} <b>{joined}/{total}</b>\n"
+            + f"👇 {tr(lang, 'after_join')}"
         )
     rows = []
     for ch in missing:
         if ch["link"]:
-            rows.append([InlineKeyboardButton(f"◇ {tr(lang, 'b_join')} {ch['n']}  ↗", url=ch["link"])])
-    rows.append([InlineKeyboardButton(f"✓ {tr(lang, 'b_joined')}", callback_data="recheck")])
+            rows.append([btn(f"📢 {tr(lang, 'b_join')} {ch['n']}  ↗", BLUE, url=ch["link"])])
+    rows.append([btn(f"✅ {tr(lang, 'b_joined')}", GREEN, callback_data="recheck")])
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -1088,13 +1182,17 @@ async def notify_requesters(msg_id: int, title: str, search: str):
     for uid, q, raw in hits:
         lang = await lang_of_id(uid)
         text = (
-            f"✓ <b>{tr(lang, 'req_done')}</b>\n"
+            f"🎉 <b>{tr(lang, 'req_done')}</b>\n"
             + LINE
-            + f"\n☆ <i>{esc(raw)}</i>\n"
-            f"{file_icon(title)} {esc(tagged(title)[:150])}\n"
-            + LINE
+            + "\n"
+            + quote(
+                f"🎬 <i>{esc(raw)}</i>\n"
+                f"{file_icon(title)} {esc(tagged(title)[:150])}"
+            )
+            + "\n"
+            + powered_by(lang)
         )
-        kb = InlineKeyboardMarkup([[btn(f"□ {tr(lang, 'b_getfile')}", GREEN, callback_data=f"get|{msg_id}")]])
+        kb = InlineKeyboardMarkup([[btn(f"📥 {tr(lang, 'b_getfile')}", GREEN, callback_data=f"get|{msg_id}")]])
         for attempt in (1, 2):
             try:
                 await app.send_message(uid, text, reply_markup=kb, link_preview_options=NO_PREVIEW)
@@ -1112,11 +1210,14 @@ async def notify_requesters(msg_id: int, title: str, search: str):
         log.warning("Could not delete the fulfilled requests (%s)", e)
     group_text(
         AUTO_GROUP,
-        "✓ <b>Requests Fulfilled</b>\n"
+        "✅ <b>Requests Fulfilled</b>\n"
         + LINE
-        + f"\n{file_icon(title)} <b>{esc(title[:150])}</b>\n"
-        f"♧ Users told: <b>{sent_to}</b> of {len(hits)}\n"
-        f"◇ Time: {now_ist()}",
+        + "\n"
+        + quote(
+            f"{file_icon(title)} <b>{esc(title[:150])}</b>\n"
+            f"👥 <b>Users told</b> : <b>{sent_to}</b> of {len(hits)}\n"
+            f"🕒 <b>Time</b> : {now_ist()}"
+        ),
     )
 
 
@@ -1172,7 +1273,7 @@ _scan_lock = asyncio.Lock()
 
 async def get_last_message_id() -> int:
     try:
-        tmp = await app.send_message(DB_CHANNEL, "¤ indexing...", disable_notification=True)
+        tmp = await app.send_message(DB_CHANNEL, "🔄 indexing...", disable_notification=True)
         last_id = tmp.id
         try:
             await tmp.delete()
@@ -1305,14 +1406,14 @@ async def stats_cmd(_, m: Message):
     files = await store.count_files()
     users = await store.count_users()
     channels = len(await get_force_channels())
-    kind = "MongoDB ✓ (permanent)" if store.persistent else "SQLite ▲ (may be lost on restart)"
+    kind = "MongoDB ✅ (permanent)" if store.persistent else "SQLite ⚠️ (may be lost on restart)"
     db_lines = ""
     if hasattr(store, "status"):
-        icons = {"active": "✓ Active", "full": "✗ Full", "standby": "◇ Standby"}
+        icons = {"active": "✅ Active", "full": "❌ Full", "standby": "💤 Standby"}
         try:
             for d in await store.status():
                 db_lines += (
-                    f"   ◇ DB {d['n']}: {d['used_mb']:.0f} MB • {d['files']} files • {icons[d['state']]}\n"
+                    f"   🗄 DB {d['n']}: {d['used_mb']:.0f} MB • {d['files']} files • {icons[d['state']]}\n"
                 )
         except Exception as e:
             log.warning("Could not read database status: %s", e)
@@ -1322,20 +1423,22 @@ async def stats_cmd(_, m: Message):
         pending = 0
     premium_now = sum(1 for until in PREMIUM.values() if until > time.time())
     await m.reply(
-        "□ <b>Bot Statistics</b>\n"
+        "📊 <b>Bot Statistics</b>\n"
         + LINE
-        + f"\n☆ Files: <b>{files}</b>\n"
-        f"♧ Users: <b>{users}</b>\n"
-        f"♛ Admins: <b>{len(ALL_ADMINS)}</b>\n"
-        f"♛ Premium users: <b>{premium_now}</b>\n"
-        f"♤ Pending movie requests: <b>{pending}</b>\n"
-        f"◇ Force-join channels: <b>{channels}</b>\n"
-        f"¤ Auto-forward groups: <b>{len(SOURCE_GROUPS)}</b>\n"
-        f"◇ Auto-delete: <b>{minutes() if AUTO_DELETE_SECONDS > 0 else 'off'}"
-        f"{' min' if AUTO_DELETE_SECONDS > 0 else ''}</b>\n"
-        f"□ Database: {kind}\n{db_lines}"
-        f"◇ Uptime: <b>{fmt_uptime(time.time() - START_TIME)}</b>\n"
-        + LINE,
+        + "\n"
+        + quote(
+            f"📁 <b>Files</b> : <b>{files}</b>\n"
+            f"👥 <b>Users</b> : <b>{users}</b>\n"
+            f"👑 <b>Admins</b> : <b>{len(ALL_ADMINS)}</b>\n"
+            f"💎 <b>Premium users</b> : <b>{premium_now}</b>\n"
+            f"📝 <b>Pending movie requests</b> : <b>{pending}</b>\n"
+            f"📢 <b>Force-join channels</b> : <b>{channels}</b>\n"
+            f"🔁 <b>Auto-forward groups</b> : <b>{len(SOURCE_GROUPS)}</b>\n"
+            f"⏳ <b>Auto-delete</b> : <b>{minutes() if AUTO_DELETE_SECONDS > 0 else 'off'}"
+            f"{' min' if AUTO_DELETE_SECONDS > 0 else ''}</b>\n"
+            f"🗄 <b>Database</b> : {kind}\n{db_lines}"
+            f"🕒 <b>Uptime</b> : <b>{fmt_uptime(time.time() - START_TIME)}</b>"
+        ),
         quote=True,
     )
 
@@ -1361,7 +1464,7 @@ async def addadmin_cmd(client: Client, m: Message):
     uid = await resolve_target(client, m)
     if not uid:
         return await m.reply(
-            "♤ <b>Add Admin</b>\n"
+            "👑 <b>Add Admin</b>\n"
             + LINE
             + "\n<code>/addadmin 123456789</code>\n"
             "<code>/addadmin @username</code>\n"
@@ -1369,17 +1472,17 @@ async def addadmin_cmd(client: Client, m: Message):
             quote=True,
         )
     if uid in ALL_ADMINS:
-        return await m.reply("¤ This user is already an admin.", quote=True)
+        return await m.reply("ℹ️ This user is already an admin.", quote=True)
     ALL_ADMINS.add(uid)
     await save_admins()
     await set_menu_commands()
     try:
         await client.send_message(
-            uid, "♛ <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /help to see the commands."
+            uid, "🎉 <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /help to see the commands."
         )
     except Exception:
         pass
-    await m.reply(f"✓ <b>Admin Added</b>\n{LINE}\n♡ ID: <code>{uid}</code>", quote=True)
+    await m.reply(f"✅ <b>Admin Added</b>\n{LINE}\n🆔 ID: <code>{uid}</code>", quote=True)
 
 
 @app.on_message(filters.command("deladmin") & admin_place & owner_filter)
@@ -1388,9 +1491,9 @@ async def deladmin_cmd(client: Client, m: Message):
     if not uid:
         return await m.reply("Usage: <code>/deladmin 123456789</code> or reply to the user.", quote=True)
     if uid in ADMINS:
-        return await m.reply("¤ Owners (set in env ADMINS) can't be removed.", quote=True)
+        return await m.reply("ℹ️ Owners (set in env ADMINS) can't be removed.", quote=True)
     if uid not in ALL_ADMINS:
-        return await m.reply("¤ This user is not an admin.", quote=True)
+        return await m.reply("ℹ️ This user is not an admin.", quote=True)
     ALL_ADMINS.discard(uid)
     await save_admins()
     try:
@@ -1400,13 +1503,13 @@ async def deladmin_cmd(client: Client, m: Message):
         )
     except Exception:
         pass
-    await m.reply(f"✗ <b>Admin Removed</b>\n{LINE}\n♡ ID: <code>{uid}</code>", quote=True)
+    await m.reply(f"❌ <b>Admin Removed</b>\n{LINE}\n🆔 ID: <code>{uid}</code>", quote=True)
 
 
 @app.on_message(filters.command("admins") & admin_place & admin_filter)
 async def admins_cmd(_, m: Message):
-    lines = [f"{'♛ Owner' if a in ADMINS else '♡ Admin'}  <code>{a}</code>" for a in sorted(ALL_ADMINS)]
-    await m.reply("♛ <b>Admins</b>\n" + LINE + "\n" + "\n".join(lines), quote=True)
+    lines = [f"{'🔱 Owner' if a in ADMINS else '👑 Admin'}  <code>{a}</code>" for a in sorted(ALL_ADMINS)]
+    await m.reply("👑 <b>Admins</b>\n" + LINE + "\n" + quote("\n".join(lines)), quote=True)
 
 
 # ---------- START IMAGE (admin only) ----------
@@ -1415,20 +1518,20 @@ async def setstart_cmd(_, m: Message):
     src = m.reply_to_message if (m.reply_to_message and m.reply_to_message.photo) else m
     if not src.photo:
         return await m.reply(
-            "☆ <b>Set Start Image</b>\n"
+            "🖼 <b>Set Start Image</b>\n"
             + LINE
             + "\nSend a photo with the caption <code>/setstart</code>,\n"
             "or <b>reply</b> to a photo with <code>/setstart</code>.",
             quote=True,
         )
     await store.set_meta("start_pic", src.photo.file_id)
-    await m.reply_photo(src.photo.file_id, caption="✓ <b>Start image updated!</b>", quote=True)
+    await m.reply_photo(src.photo.file_id, caption="✅ <b>Start image updated!</b>", quote=True)
 
 
 @app.on_message(filters.command("delstart") & admin_place & admin_filter)
 async def delstart_cmd(_, m: Message):
     await store.set_meta("start_pic", "")
-    await m.reply("✗ Start image removed.", quote=True)
+    await m.reply("❌ Start image removed.", quote=True)
 
 
 @app.on_message(filters.command("broadcast") & admin_place & admin_filter)
@@ -1437,7 +1540,7 @@ async def broadcast_cmd(client: Client, m: Message):
     text = m.text.split(None, 1)[1] if len(m.command) > 1 else None
     if not src and not text:
         return await m.reply(
-            "◇ <b>Broadcast</b>\n"
+            "📣 <b>Broadcast</b>\n"
             + LINE
             + "\n<b>Reply</b> to a message with <code>/broadcast</code>,\n"
             "or directly: <code>/broadcast your message</code>",
@@ -1452,7 +1555,7 @@ async def broadcast_cmd(client: Client, m: Message):
 
     user_ids = await store.all_user_ids()
     total = len(user_ids)
-    status = await m.reply(f"◇ Starting broadcast... <b>{total}</b> users", quote=True)
+    status = await m.reply(f"📣 Starting broadcast... <b>{total}</b> users", quote=True)
     ok = blocked = fail = 0
     last_edit = time.time()
 
@@ -1475,25 +1578,28 @@ async def broadcast_cmd(client: Client, m: Message):
             last_edit = time.time()
             try:
                 await status.edit_text(
-                    f"◇ Broadcast in progress...\n{progress_bar(i, total)} <b>{i}/{total}</b>"
+                    f"📣 Broadcast in progress...\n{progress_bar(i, total)} <b>{i}/{total}</b>"
                 )
             except Exception:
                 pass
         await asyncio.sleep(0.05)
 
     await status.edit_text(
-        "✓ <b>Broadcast Complete</b>\n"
+        "✅ <b>Broadcast Complete</b>\n"
         + LINE
-        + f"\n◇ Sent: <b>{ok}</b>\n"
-        f"✗ Blocked/Deleted (removed from list): <b>{blocked}</b>\n"
-        f"▲ Failed: <b>{fail}</b>"
+        + "\n"
+        + quote(
+            f"📨 <b>Sent</b> : <b>{ok}</b>\n"
+            f"🚫 <b>Blocked/Deleted (removed from list)</b> : <b>{blocked}</b>\n"
+            f"⚠️ <b>Failed</b> : <b>{fail}</b>"
+        )
     )
 
 
 @app.on_message(filters.command("index") & admin_place & admin_filter)
 async def index_cmd(_, m: Message):
     full = len(m.command) > 1 and m.command[1].lower() == "full"
-    status = await m.reply("◇ Scanning the DB channel, please wait...", quote=True)
+    status = await m.reply("🔄 Scanning the DB channel, please wait...", quote=True)
     last_edit = [0.0]
 
     async def progress(done, total, found):
@@ -1502,8 +1608,8 @@ async def index_cmd(_, m: Message):
         last_edit[0] = time.time()
         try:
             await status.edit_text(
-                f"◇ Scan in progress...\n{progress_bar(done, total)} <b>{done}/{total}</b>\n"
-                f"☆ Files found: <b>{found}</b>"
+                f"🔄 Scan in progress...\n{progress_bar(done, total)} <b>{done}/{total}</b>\n"
+                f"📁 Files found: <b>{found}</b>"
             )
         except Exception:
             pass
@@ -1512,20 +1618,23 @@ async def index_cmd(_, m: Message):
         found, last_id = await scan_db_channel(full=full, progress=progress)
     except Exception as e:
         return await status.edit_text(
-            f"✗ <b>Scan failed</b>\n{esc(e)}\n\nIs the bot an admin in the DB channel and able to post? Please check."
+            f"❌ <b>Scan failed</b>\n{esc(e)}\n\nIs the bot an admin in the DB channel and able to post? Please check."
         )
     total = await store.count_files()
     await status.edit_text(
-        "✓ <b>Scan Complete</b>\n"
+        "✅ <b>Scan Complete</b>\n"
         + LINE
-        + f"\n□ Found this time: <b>{found}</b> files\n"
-        f"☆ Total indexed: <b>{total}</b>\n"
-        f"¤ Last message id: <code>{last_id}</code>"
+        + "\n"
+        + quote(
+            f"🔎 <b>Found this time</b> : <b>{found}</b> files\n"
+            f"📁 <b>Total indexed</b> : <b>{total}</b>\n"
+            f"🆔 <b>Last message id</b> : <code>{last_id}</code>"
+        )
     )
 
 
 ADDCHANNEL_USAGE = (
-    "+ <b>Add Force-Join Channel</b>\n"
+    "➕ <b>Add Force-Join Channel</b>\n"
     + LINE
     + "\n<code>/addchannel 1 @username</code>\n"
     "<code>/addchannel 2 -1001234567890</code>\n"
@@ -1549,12 +1658,12 @@ async def addchannel_cmd(client: Client, m: Message):
         slot = next((i for i in range(1, 11) if i not in used), None)
         if slot is None:
             return await m.reply(
-                "▲ All 10 slots are full. Give a slot number to replace one, or use /delchannel.",
+                "⚠️ All 10 slots are full. Give a slot number to replace one, or use /delchannel.",
                 quote=True,
             )
         rest = args
     if not 1 <= slot <= 10:
-        return await m.reply("▲ Slot must be between 1 and 10.", quote=True)
+        return await m.reply("⚠️ Slot must be between 1 and 10.", quote=True)
 
     ref = parse_chat(rest[0])
     link = rest[1] if len(rest) > 1 else ""
@@ -1563,7 +1672,7 @@ async def addchannel_cmd(client: Client, m: Message):
         chat = await client.get_chat(ref)
     except Exception as e:
         return await m.reply(
-            f"✗ <b>Channel not found</b>\n{esc(e)}\n\nFirst make the bot an <b>admin</b> in that channel, then run the command again.",
+            f"❌ <b>Channel not found</b>\n{esc(e)}\n\nFirst make the bot an <b>admin</b> in that channel, then run the command again.",
             quote=True,
         )
 
@@ -1587,16 +1696,20 @@ async def addchannel_cmd(client: Client, m: Message):
 
     note = ""
     if not is_admin:
-        note += "\n▲ The bot doesn't appear to be an admin in this channel. The join check will only work once it is."
+        note += "\n⚠️ The bot doesn't appear to be an admin in this channel. The join check will only work once it is."
     if not link:
-        note += "\n▲ This is a private channel and no link was found. Add an invite link at the end of the command."
+        note += "\n⚠️ This is a private channel and no link was found. Add an invite link at the end of the command."
     await m.reply(
-        "✓ <b>Channel Added</b>\n"
+        "✅ <b>Channel Added</b>\n"
         + LINE
-        + f"\n♤ Slot: <b>{slot}</b>\n"
-        f"◇ Name: <b>{esc(chat.title)}</b>\n"
-        f"¤ ID: <code>{chat.id}</code>\n"
-        f"¤ Link: {esc(link) or 'none'}{note}",
+        + "\n"
+        + quote(
+            f"🔢 <b>Slot</b> : <b>{slot}</b>\n"
+            f"📢 <b>Name</b> : <b>{esc(chat.title)}</b>\n"
+            f"🆔 <b>ID</b> : <code>{chat.id}</code>\n"
+            f"🔗 <b>Link</b> : {esc(link) or 'none'}"
+        )
+        + note,
         quote=True,
         link_preview_options=NO_PREVIEW,
     )
@@ -1610,14 +1723,14 @@ async def delchannel_cmd(_, m: Message):
     await store.del_channel(slot)
     if any(c["n"] == slot for c in ENV_CHANNELS):
         await store.set_channel(slot, "", "")  # disable the slot that comes from env
-    await m.reply(f"✗ Slot <b>{slot}</b> removed.", quote=True)
+    await m.reply(f"❌ Slot <b>{slot}</b> removed.", quote=True)
 
 
 @app.on_message(filters.command("channels") & admin_place & admin_filter)
 async def channels_cmd(client: Client, m: Message):
     chans = await get_force_channels()
     if not chans:
-        return await m.reply("□ No force-join channels are set. Use /addchannel.", quote=True)
+        return await m.reply("📢 No force-join channels are set. Use /addchannel.", quote=True)
 
     blocks = []
     for c in chans:
@@ -1631,12 +1744,12 @@ async def channels_cmd(client: Client, m: Message):
             pass
         blocks.append(
             f"<b>{c['n']}. {esc(title)}</b>\n"
-            f"¤ <code>{c['ref']}</code>\n"
-            f"¤ {esc(c['link']) or 'no link'}\n"
-            f"♤ Bot: {'✓ Admin' if bot_ok else '▲ Not admin'}"
+            f"🆔 <code>{c['ref']}</code>\n"
+            f"🔗 {esc(c['link']) or 'no link'}\n"
+            f"🤖 Bot: {'✅ Admin' if bot_ok else '⚠️ Not admin'}"
         )
     await m.reply(
-        "◇ <b>Force-Join Channels</b>\n" + LINE + "\n" + "\n\n".join(blocks),
+        "📢 <b>Force-Join Channels</b>\n" + LINE + "\n" + quote("\n\n".join(blocks)),
         quote=True,
         link_preview_options=NO_PREVIEW,
     )
@@ -1646,7 +1759,7 @@ async def channels_cmd(client: Client, m: Message):
 # /sent : admins send a message or a file to a user's DM (works in the bot chat and in the group)
 # ----------------------------------------------------------------------------
 SENT_USAGE = (
-    "✉ <b>Send To User</b>\n"
+    "✉️ <b>Send To User</b>\n"
     + LINE
     + "\n<code>/sent 123456789 your message</code> - text to that user\n"
     "Reply to a file/message with <code>/sent 123456789</code> - sends it to that user\n"
@@ -1705,27 +1818,30 @@ async def sent_cmd(client: Client, m: Message):
         else:
             return await m.reply(SENT_USAGE, quote=True)
     except (UserIsBlocked, InputUserDeactivated):
-        return await m.reply(f"✗ <code>{uid}</code> has blocked the bot or deleted the account.", quote=True)
+        return await m.reply(f"❌ <code>{uid}</code> has blocked the bot or deleted the account.", quote=True)
     except PeerIdInvalid:
         return await m.reply(
-            f"✗ The bot doesn't know <code>{uid}</code>. The user must press /start in the bot first.",
+            f"❌ The bot doesn't know <code>{uid}</code>. The user must press /start in the bot first.",
             quote=True,
         )
     except FloodWait as e:
-        return await m.reply(f"▲ Telegram says wait {e.value}s, try again.", quote=True)
+        return await m.reply(f"⚠️ Telegram says wait {e.value}s, try again.", quote=True)
     except Exception as e:
-        return await m.reply(f"✗ <b>Failed</b>\n{esc(e)}", quote=True)
+        return await m.reply(f"❌ <b>Failed</b>\n{esc(e)}", quote=True)
 
-    await m.reply(f"✓ <b>Sent</b> ({kind}) → <code>{uid}</code>", quote=True)
+    await m.reply(f"✅ <b>Sent</b> ({kind}) → <code>{uid}</code>", quote=True)
     if AUTO_GROUP and m.chat.id != AUTO_GROUP:  # keep a record in the group when used in the bot chat
         group_text(
             AUTO_GROUP,
-            "✉ <b>Reply Sent To User</b>\n"
+            "✉️ <b>Reply Sent To User</b>\n"
             + LINE
-            + f"\n¤ ID: <code>{uid}</code>\n"
-            f"◇ Type: {kind}\n"
-            f"♛ By: {m.from_user.mention}\n"
-            f"◇ Time: {now_ist()}",
+            + "\n"
+            + quote(
+                f"🆔 <b>ID</b> : <code>{uid}</code>\n"
+                f"📎 <b>Type</b> : {kind}\n"
+                f"👑 <b>By</b> : {m.from_user.mention}\n"
+                f"🕒 <b>Time</b> : {now_ist()}"
+            ),
         )
 
 
@@ -1740,8 +1856,8 @@ async def start_need_admin(client: Client, m: Message):
     lang = await lang_of(m.from_user)
     kb = None
     if BOT_USERNAME:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"♡ @{BOT_USERNAME}", url=f"https://t.me/{BOT_USERNAME}")]])
-    reply = await m.reply(f"♛ {tr(lang, 'a_needadmin')}", reply_markup=kb, quote=True)
+        kb = InlineKeyboardMarkup([[btn(f"🤖 @{BOT_USERNAME}", BLUE, url=f"https://t.me/{BOT_USERNAME}")]])
+    reply = await m.reply(f"👑 {tr(lang, 'a_needadmin')}", reply_markup=kb, quote=True)
     schedule_delete(reply)
 
 
@@ -1776,37 +1892,39 @@ async def logs_cmd(client: Client, m: Message):
     try:
         await client.send_message(
             target,
-            "☆ <b>Logs</b>\n"
+            "📜 <b>Logs</b>\n"
             + LINE
-            + f"\n♛ Asked by: {m.from_user.mention}\n"
-            f"◇ Time: {when}\n"
-            f"◇ Uptime: {fmt_uptime(time.time() - START_TIME)}\n"
-            f"□ Entries: {len(lines)} • warnings/errors: {len(errors)}\n"
-            + LINE,
+            + "\n"
+            + quote(
+                f"👑 <b>Asked by</b> : {m.from_user.mention}\n"
+                f"🕒 <b>Time</b> : {when}\n"
+                f"⏱ <b>Uptime</b> : {fmt_uptime(time.time() - START_TIME)}\n"
+                f"📊 <b>Entries</b> : {len(lines)} • warnings/errors: {len(errors)}"
+            ),
             link_preview_options=NO_PREVIEW,
         )
         if errors:
             await send_text_file(
-                client, target, "\n".join(errors), "errors.log", f"✗ Errors and warnings • {when}"
+                client, target, "\n".join(errors), "errors.log", f"❌ Errors and warnings • {when}"
             )
         else:
-            await client.send_message(target, f"✓ No errors or warnings since the bot started • {when}")
+            await client.send_message(target, f"✅ No errors or warnings since the bot started • {when}")
         if not only_errors:
-            await send_text_file(client, target, "\n".join(lines), "bot.log", f"☆ Last {len(lines)} log entries • {when}")
+            await send_text_file(client, target, "\n".join(lines), "bot.log", f"📜 Last {len(lines)} log entries • {when}")
     except Exception as e:
-        return await m.reply(f"✗ Could not send the logs to the log group: {esc(e)}", quote=True)
+        return await m.reply(f"❌ Could not send the logs to the log group: {esc(e)}", quote=True)
     if target != m.chat.id:
-        await m.reply("✓ Logs sent to the log group.", quote=True)
+        await m.reply("✅ Logs sent to the log group.", quote=True)
 
 
 @app.on_message(filters.command("ping") & admin_place & admin_filter)
 async def ping_cmd(_, m: Message):
     start = time.time()
-    sent = await m.reply("◇ ...", quote=True)
+    sent = await m.reply("🏓 ...", quote=True)
     ms = int((time.time() - start) * 1000)
     await sent.edit_text(
-        f"✓ <b>Pong</b> {ms} ms\n◇ Uptime: {fmt_uptime(time.time() - START_TIME)}\n"
-        f"☆ Files: {await store.count_files()} • ♧ Users: {await store.count_users()}"
+        f"🏓 <b>Pong</b> {ms} ms\n⏱ Uptime: {fmt_uptime(time.time() - START_TIME)}\n"
+        f"📁 Files: {await store.count_files()} • 👥 Users: {await store.count_users()}"
     )
 
 
@@ -1830,7 +1948,7 @@ async def ban_gate_message(_, m: Message):
 @app.on_callback_query(group=-2)
 async def ban_gate_callback(_, cq: CallbackQuery):
     if cq.from_user.id in BANNED and cq.from_user.id not in ALL_ADMINS:
-        await cq.answer("✗", show_alert=True)
+        await cq.answer("🚫", show_alert=True)
         raise StopPropagation
     # Old button: Telegram no longer gives the message (cq.message is None). Handlers that need the
     # message would crash, so the user just gets a short "expired" alert.
@@ -1867,18 +1985,18 @@ async def ban_cmd(client: Client, m: Message):
     uid = await ban_target(client, m)
     if not uid:
         return await m.reply(
-            "✗ <b>Ban</b>\n" + LINE + "\n<code>/ban 123456789</code>\n<code>/ban @username</code>\n"
+            "🚫 <b>Ban</b>\n" + LINE + "\n<code>/ban 123456789</code>\n<code>/ban @username</code>\n"
             "or reply to the user's card/message with <code>/ban</code>",
             quote=True,
         )
     if uid in ALL_ADMINS:
-        return await m.reply("¤ Admins/owners can't be banned.", quote=True)
+        return await m.reply("ℹ️ Admins/owners can't be banned.", quote=True)
     BANNED.add(uid)
     await save_banned()
-    await m.reply(f"✗ <b>Banned</b> <code>{uid}</code>", quote=True)
+    await m.reply(f"🚫 <b>Banned</b> <code>{uid}</code>", quote=True)
     group_text(
         AUTO_GROUP,
-        f"✗ <b>User Banned</b>\n{LINE}\n¤ ID: <code>{uid}</code>\n♛ By: {m.from_user.mention}\n◇ Time: {now_ist()}",
+        f"🚫 <b>User Banned</b>\n{LINE}\n🆔 ID: <code>{uid}</code>\n👑 By: {m.from_user.mention}\n🕒 {now_ist()}",
     )
 
 
@@ -1890,13 +2008,13 @@ async def unban_cmd(client: Client, m: Message):
         return await m.reply("Usage: <code>/unban 123456789</code> (the user must be banned)", quote=True)
     BANNED.discard(uid)
     await save_banned()
-    await m.reply(f"✓ <b>Unbanned</b> <code>{uid}</code>", quote=True)
+    await m.reply(f"✅ <b>Unbanned</b> <code>{uid}</code>", quote=True)
 
 
 @app.on_message(filters.command("banned") & admin_place & admin_filter)
 async def banned_cmd(_, m: Message):
-    rows = "\n".join(f"✗ <code>{u}</code>" for u in sorted(BANNED)) or "none"
-    await m.reply(f"✗ <b>Banned Users</b>\n{LINE}\n{rows}", quote=True)
+    rows = "\n".join(f"🚫 <code>{u}</code>" for u in sorted(BANNED)) or "none"
+    await m.reply(f"🚫 <b>Banned Users</b>\n{LINE}\n{rows}", quote=True)
 
 
 # ----------------------------------------------------------------------------
@@ -1907,9 +2025,9 @@ async def diag_cmd(client: Client, m: Message):
     lines = []
 
     def add(good, text):
-        lines.append(("✓ " if good is True else "✗ " if good is False else "◇ ") + text)
+        lines.append(("✅ " if good is True else "❌ " if good is False else "🔹 ") + text)
 
-    status = await m.reply("◇ Checking, please wait...", quote=True)
+    status = await m.reply("🔍 Checking, please wait...", quote=True)
 
     try:  # 1) library
         import pyrogram
@@ -1998,8 +2116,8 @@ async def diag_cmd(client: Client, m: Message):
               f"• posters {'ON' if POSTER_ON_SEARCH else 'OFF'}")
     add(None, f"Premium: {sum(1 for u in PREMIUM.values() if u > time.time())} user(s) • free daily limit: "
               f"{FREE_DAILY_LIMIT or 'none'}")
-    add(None, f"Admins: {len(ALL_ADMINS)}")
-    await status.edit_text("♤ <b>Diagnosis</b>\n" + LINE + "\n" + "\n".join(lines))
+    add(None, f"Admins: {len(ALL_ADMINS)} • auto-delete: {minutes() if AUTO_DELETE_SECONDS > 0 else 'off'} min")
+    await status.edit_text("🩺 <b>Diagnosis</b>\n" + LINE + "\n" + "\n".join(lines))
 
 
 # ----------------------------------------------------------------------------
@@ -2010,12 +2128,14 @@ def del_confirm_view(row: dict):
     title = row.get("title") or f"file_{row['msg_id']}"
     mid = row["msg_id"]
     text = (
-        "✗ <b>Delete This File?</b>\n"
+        "🗑 <b>Delete This File?</b>\n"
         + LINE
-        + f"\n{file_icon(title)} <b>{esc(title[:200])}</b>\n"
-        f"□ Size: <b>{human(row.get('size', 0))}</b>\n"
-        f"¤ Message id: <code>{mid}</code>\n"
-        + LINE
+        + "\n"
+        + quote(
+            f"{file_icon(title)} <b>{esc(title[:200])}</b>\n"
+            f"💾 <b>Size</b> : <b>{human(row.get('size', 0))}</b>\n"
+            f"🆔 <b>Message id</b> : <code>{mid}</code>"
+        )
         + "\n<b>DB Only</b> = removed from search, the file stays in the channel "
         "(it comes back if you run /index full).\n"
         "<b>DB + Channel</b> = also deleted from the DB channel."
@@ -2023,8 +2143,8 @@ def del_confirm_view(row: dict):
     kb = InlineKeyboardMarkup(
         [
             [
-                btn("✗ DB Only", RED, callback_data=f"dly|{mid}|db"),
-                btn("✗ DB + Channel", RED, callback_data=f"dly|{mid}|all"),
+                btn("🗄 DB Only", RED, callback_data=f"dly|{mid}|db"),
+                btn("🗑 DB + Channel", RED, callback_data=f"dly|{mid}|all"),
             ],
             [InlineKeyboardButton("« Cancel", callback_data="dln")],
         ]
@@ -2037,7 +2157,7 @@ async def del_cmd(_, m: Message):
     arg = m.text.split(None, 1)[1].strip() if len(m.command) > 1 else ""
     if not arg:
         return await m.reply(
-            "✗ <b>Delete File</b>\n"
+            "🗑 <b>Delete File</b>\n"
             + LINE
             + "\n<code>/del KGF</code> - search and pick the file to delete\n"
             "<code>/del 1234</code> - delete by message id (DB channel)\n"
@@ -2048,26 +2168,26 @@ async def del_cmd(_, m: Message):
     if arg.lstrip("#").isdigit():
         row = await store.get_file(int(arg.lstrip("#")))
         if not row:
-            return await m.reply("¤ No file with this id in the database.", quote=True)
+            return await m.reply("ℹ️ No file with this id in the database.", quote=True)
         text, kb = del_confirm_view(row)
         return await m.reply(text, reply_markup=kb, quote=True)
 
     results = await store.find(norm(arg).split())
     if not results:
-        return await m.reply("¤ Nothing found. Try a shorter name.", quote=True)
+        return await m.reply("ℹ️ Nothing found. Try a shorter name.", quote=True)
     shown = results[:10]
     rows = [
         [
             InlineKeyboardButton(
-                f"✗ {human(size)} ┃ {title[:38]}", callback_data=f"dl|{mid}"
+                f"🗑 {human(size)} ┃ {title[:38]}", callback_data=f"dl|{mid}"
             )
         ]
         for mid, title, size in shown
     ]
     rows.append([InlineKeyboardButton("« Cancel", callback_data="dln")])
-    more = f"\n▲ Showing 10 of {len(results)}. Use a more specific name." if len(results) > 10 else ""
+    more = f"\n⚠️ Showing 10 of {len(results)}. Use a more specific name." if len(results) > 10 else ""
     await m.reply(
-        "✗ <b>Pick The File To Delete</b>\n" + LINE + f"\n□ Found: <b>{len(results)}</b>{more}",
+        "🗑 <b>Pick The File To Delete</b>\n" + LINE + f"\n🔎 Found: <b>{len(results)}</b>{more}",
         reply_markup=InlineKeyboardMarkup(rows),
         quote=True,
     )
@@ -2094,23 +2214,23 @@ async def del_yes_cb(client: Client, cq: CallbackQuery):
     row = await store.get_file(mid)
     title = (row or {}).get("title") or f"file_{mid}"
     existed = await store.delete_file(mid)
-    lines = ["✓ Removed from the database." if existed else "¤ It was not in the database."]
+    lines = ["✅ Removed from the database." if existed else "ℹ️ It was not in the database."]
     if mode == "all":
         try:
             await client.delete_messages(DB_CHANNEL, mid)
-            lines.append("✓ Deleted from the DB channel.")
+            lines.append("✅ Deleted from the DB channel.")
         except Exception as e:
-            lines.append(f"▲ Could not delete from the channel: {esc(e)}")
+            lines.append(f"⚠️ Could not delete from the channel: {esc(e)}")
     await edit(
         cq.message,
-        "✓ <b>Done</b>\n" + LINE + f"\n{file_icon(title)} <b>{esc(title[:200])}</b>\n" + "\n".join(lines),
+        "✅ <b>Done</b>\n" + LINE + f"\n{file_icon(title)} <b>{esc(title[:200])}</b>\n" + "\n".join(lines),
     )
-    await cq.answer("Deleted ✓")
+    await cq.answer("Deleted ✅")
 
 
 @app.on_callback_query(filters.regex(r"^dln$"))
 async def del_no_cb(_, cq: CallbackQuery):
-    await edit(cq.message, "✗ Cancelled.")
+    await edit(cq.message, "❌ Cancelled.")
     await cq.answer()
 
 
@@ -2119,11 +2239,10 @@ async def dbset_cmd(client: Client, m: Message):
     if len(m.command) < 2:
         files = await store.count_files()
         return await m.reply(
-            "♤ <b>Database Channel</b>\n"
+            "🗄 <b>Database Channel</b>\n"
             + LINE
-            + f"\n¤ Current: <code>{DB_CHANNEL}</code>\n"
-            f"☆ Files indexed: <b>{files}</b>\n"
-            + LINE
+            + "\n"
+            + quote(f"🆔 <b>Current</b> : <code>{DB_CHANNEL}</code>\n📁 <b>Files indexed</b> : <b>{files}</b>")
             + "\n<code>/dbset -1001234567890</code>\n"
             "<code>/dbset @channelusername</code>\n\n"
             "The bot must be an <b>admin</b> in the new channel.",
@@ -2135,7 +2254,7 @@ async def dbset_cmd(client: Client, m: Message):
         chat = await client.get_chat(ref)
     except Exception as e:
         return await m.reply(
-            f"✗ <b>Channel not found</b>\n{esc(e)}\n\nFirst make the bot an <b>admin</b> in that channel, then try again.",
+            f"❌ <b>Channel not found</b>\n{esc(e)}\n\nFirst make the bot an <b>admin</b> in that channel, then try again.",
             quote=True,
         )
 
@@ -2146,26 +2265,28 @@ async def dbset_cmd(client: Client, m: Message):
         bot_ok = False
     if not bot_ok:
         return await m.reply(
-            f"✗ The bot is not an <b>admin</b> in <b>{esc(chat.title)}</b>.\nMake it an admin and run the command again.",
+            f"❌ The bot is not an <b>admin</b> in <b>{esc(chat.title)}</b>.\nMake it an admin and run the command again.",
             quote=True,
         )
     if chat.id == DB_CHANNEL:
-        return await m.reply("¤ This is already the database channel.", quote=True)
+        return await m.reply("ℹ️ This is already the database channel.", quote=True)
 
     kb = InlineKeyboardMarkup(
         [
-            [btn("✓ Keep Old Files", GREEN, callback_data=f"dbs|keep|{chat.id}")],
-            [btn("✗ Clear Old Files", RED, callback_data=f"dbs|clear|{chat.id}")],
+            [btn("✅ Keep Old Files", GREEN, callback_data=f"dbs|keep|{chat.id}")],
+            [btn("🗑 Clear Old Files", RED, callback_data=f"dbs|clear|{chat.id}")],
             [InlineKeyboardButton("« Cancel", callback_data="dln")],
         ]
     )
     await m.reply(
-        "♤ <b>Change Database Channel?</b>\n"
+        "🗄 <b>Change Database Channel?</b>\n"
         + LINE
-        + f"\n◇ New: <b>{esc(chat.title)}</b>\n"
-        f"¤ ID: <code>{chat.id}</code>\n"
-        f"☆ Files in database now: <b>{await store.count_files()}</b>\n"
-        + LINE
+        + "\n"
+        + quote(
+            f"📢 <b>New</b> : <b>{esc(chat.title)}</b>\n"
+            f"🆔 <b>ID</b> : <code>{chat.id}</code>\n"
+            f"📁 <b>Files in database now</b> : <b>{await store.count_files()}</b>"
+        )
         + "\n<b>Keep Old Files</b> = old files stay searchable (they are sent with their saved file id). "
         "Message ids start from 1 in every channel, so a few old entries can get replaced.\n"
         "<b>Clear Old Files</b> = the database is emptied and only the new channel is indexed.\n\n"
@@ -2180,15 +2301,18 @@ async def _scan_after_dbset(msg: Message):
         found, last_id = await scan_db_channel(full=True)
         total = await store.count_files()
         text = (
-            "✓ <b>Database Channel Updated</b>\n"
+            "✅ <b>Database Channel Updated</b>\n"
             + LINE
-            + f"\n□ Files found in new channel: <b>{found}</b>\n"
-            f"☆ Total in database: <b>{total}</b>\n"
-            f"¤ Last message id: <code>{last_id}</code>"
+            + "\n"
+            + quote(
+                f"🔎 <b>Files found in new channel</b> : <b>{found}</b>\n"
+                f"📁 <b>Total in database</b> : <b>{total}</b>\n"
+                f"🆔 <b>Last message id</b> : <code>{last_id}</code>"
+            )
         )
     except Exception as e:
         text = (
-            f"▲ <b>Channel saved, but the scan failed</b>\n{esc(e)}\n\n"
+            f"⚠️ <b>Channel saved, but the scan failed</b>\n{esc(e)}\n\n"
             "Make sure the bot is an admin there and can post, then run /index full."
         )
     await edit(msg, text)
@@ -2207,9 +2331,9 @@ async def dbset_cb(client: Client, cq: CallbackQuery):
     await store.set_meta("last_scanned", "0")
     await edit(
         cq.message,
-        "◇ <b>Database channel changed.</b>\n" + LINE + f"\n¤ New: <code>{DB_CHANNEL}</code>\nScanning the channel, please wait...",
+        "🔄 <b>Database channel changed.</b>\n" + LINE + f"\n🆔 New: <code>{DB_CHANNEL}</code>\nScanning the channel, please wait...",
     )
-    await cq.answer("Saved ✓")
+    await cq.answer("Saved ✅")
     task = asyncio.create_task(_scan_after_dbset(cq.message))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -2244,14 +2368,14 @@ def fmt_date(ts: float) -> str:
 def perk_lines() -> str:
     lines = []
     if FREE_DAILY_LIMIT > 0:
-        lines.append(f"♛ Unlimited downloads (free users: {FREE_DAILY_LIMIT} per day)")
+        lines.append(f"👑 Unlimited downloads (free users: {FREE_DAILY_LIMIT} per day)")
     if PREMIUM_NO_AUTODELETE and AUTO_DELETE_SECONDS > 0:
-        lines.append("♛ Your files are never auto-deleted")
+        lines.append("👑 Your files are never auto-deleted")
     if PREMIUM_SKIP_JOIN:
-        lines.append("♛ No need to join the channels")
+        lines.append("👑 No need to join the channels")
     if FLOOD_LIMIT > 0:
-        lines.append("♛ No search speed limit")
-    lines.append("♛ Priority support")
+        lines.append("👑 No search speed limit")
+    lines.append("👑 Priority support")
     return "\n".join(lines)
 
 
@@ -2285,7 +2409,7 @@ async def addpremium_cmd(client: Client, m: Message):
     uid, days = await premium_args(client, m)
     if not uid:
         return await m.reply(
-            "♛ <b>Add Premium</b>\n"
+            "💎 <b>Add Premium</b>\n"
             + LINE
             + "\n<code>/addpremium 123456789 30</code> - 30 days\n"
             "<code>/addpremium @username 7</code> - 7 days\n"
@@ -2297,23 +2421,29 @@ async def addpremium_cmd(client: Client, m: Message):
     PREMIUM[uid] = max(PREMIUM.get(uid, 0), time.time()) + days * 86400
     await save_premium()
     until = fmt_date(PREMIUM[uid])
-    told = "✓ user was told"
+    told = "✅ user was told"
     try:
         lang = await lang_of_id(uid)
         await client.send_message(
             uid,
-            f"♛ <b>{tr(lang, 'plan_prem')}</b> ✓\n{LINE}\n◇ {tr(lang, 'plan_exp')}: <b>{until}</b>\n\n"
-            f"{perk_lines()}\n{LINE}\n/myplan",
+            f"💎 <b>{tr(lang, 'plan_prem')}</b> ✅\n{LINE}\n"
+            + quote(f"📅 <b>{tr(lang, 'plan_exp')}</b> : <b>{until}</b>\n\n{perk_lines()}")
+            + "\n/myplan",
         )
     except Exception:
-        told = "▲ could not message the user (he must press /start first)"
+        told = "⚠️ could not message the user (he must press /start first)"
     await m.reply(
-        f"♛ <b>Premium Added</b>\n{LINE}\n¤ ID: <code>{uid}</code>\n◇ Until: <b>{until}</b> (+{days} days)\n{told}",
+        f"💎 <b>Premium Added</b>\n{LINE}\n"
+        + quote(f"🆔 <b>ID</b> : <code>{uid}</code>\n📅 <b>Until</b> : <b>{until}</b> (+{days} days)\n{told}"),
         quote=True,
     )
     group_text(
         AUTO_GROUP,
-        f"♛ <b>Premium Added</b>\n{LINE}\n¤ ID: <code>{uid}</code>\n◇ Until: {until}\n♛ By: {m.from_user.mention}\n◇ Time: {now_ist()}",
+        f"💎 <b>Premium Added</b>\n{LINE}\n"
+        + quote(
+            f"🆔 <b>ID</b> : <code>{uid}</code>\n📅 <b>Until</b> : {until}\n"
+            f"👑 <b>By</b> : {m.from_user.mention}\n🕒 <b>Time</b> : {now_ist()}"
+        ),
     )
 
 
@@ -2325,21 +2455,50 @@ async def delpremium_cmd(client: Client, m: Message):
         return await m.reply("Usage: <code>/delpremium 123456789</code> (the user must be premium)", quote=True)
     PREMIUM.pop(uid, None)
     await save_premium()
-    await m.reply(f"✗ <b>Premium Removed</b>\n{LINE}\n¤ ID: <code>{uid}</code>", quote=True)
+    await m.reply(f"❌ <b>Premium Removed</b>\n{LINE}\n🆔 ID: <code>{uid}</code>", quote=True)
 
 
 @app.on_message(filters.command("premiums") & admin_place & admin_filter)
 async def premiums_cmd(_, m: Message):
     now = time.time()
     rows = [
-        f"♛ <code>{u}</code> ┃ until {fmt_date(t)} ({int((t - now) // 86400)}d)"
+        f"💎 <code>{u}</code> ┃ until {fmt_date(t)} ({int((t - now) // 86400)}d)"
         for u, t in sorted(PREMIUM.items(), key=lambda kv: kv[1])
         if t > now
     ]
     await m.reply(
-        f"♛ <b>Premium Users</b> ({len(rows)})\n{LINE}\n" + ("\n".join(rows[:60]) or "none"),
+        f"💎 <b>Premium Users</b> ({len(rows)})\n{LINE}\n" + quote("\n".join(rows[:60]) or "none"),
         quote=True,
     )
+
+
+def plan_view(user, lang: str, with_home: bool = False):
+    """(text, keyboard) of 'My Plan' (the /myplan command and the 💎 button on the home screen)."""
+    admin = user.id in ALL_ADMINS
+    prem = is_premium(user.id)
+    used = downloads_today(user.id)
+    if admin:
+        plan = f"👑 {tr(lang, 'plan_admin')}"
+    elif prem:
+        plan = f"💎 {tr(lang, 'plan_prem')}"
+    else:
+        plan = f"🆓 {tr(lang, 'plan_free')}"
+    unlimited = admin or prem or FREE_DAILY_LIMIT <= 0
+    today = f"{used} / {tr(lang, 'plan_unl')}" if unlimited else f"{used} / {FREE_DAILY_LIMIT}"
+    body = f"👤 <b>{tr(lang, 'plan_type')}</b> : <b>{plan}</b>\n"
+    if prem and not admin:
+        days = max(int((PREMIUM[user.id] - time.time()) // 86400), 0)
+        body += f"📅 <b>{tr(lang, 'plan_exp')}</b> : <b>{fmt_date(PREMIUM[user.id])}</b> ({tr(lang, 'plan_days', d=days)})\n"
+    body += f"📥 <b>{tr(lang, 'plan_today')}</b> : <b>{today}</b>"
+    text = f"💎 <b>{tr(lang, 'plan_title')}</b>\n{LINE}\n" + quote(body)
+    if not prem and not admin:
+        text += f"\n✨ <b>{tr(lang, 'plan_perks')}</b>\n" + quote(perk_lines())
+    rows = []
+    if not prem and not admin and OWNER_USERNAME:
+        rows.append([btn(f"👑 {tr(lang, 'b_buy')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}")])
+    if with_home:
+        rows.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, (InlineKeyboardMarkup(rows) if rows else None)
 
 
 @app.on_message(filters.command("myplan") & user_place)
@@ -2351,29 +2510,17 @@ async def myplan_cmd(client: Client, m: Message):
     lang = await lang_of(user)
     if m.chat.id > 0:
         await register_user(user.id)
-    admin = user.id in ALL_ADMINS
-    prem = is_premium(user.id)
-    used = downloads_today(user.id)
-    if admin:
-        plan = f"♛ {tr(lang, 'plan_admin')}"
-    elif prem:
-        plan = f"♛ {tr(lang, 'plan_prem')}"
-    else:
-        plan = f"♧ {tr(lang, 'plan_free')}"
-    unlimited = admin or prem or FREE_DAILY_LIMIT <= 0
-    today = f"{used} / {tr(lang, 'plan_unl')}" if unlimited else f"{used} / {FREE_DAILY_LIMIT}"
-    text = f"♛ <b>{tr(lang, 'plan_title')}</b>\n{LINE}\n♧ {tr(lang, 'plan_type')}: <b>{plan}</b>\n"
-    if prem and not admin:
-        days = max(int((PREMIUM[user.id] - time.time()) // 86400), 0)
-        text += f"◇ {tr(lang, 'plan_exp')}: <b>{fmt_date(PREMIUM[user.id])}</b> ({tr(lang, 'plan_days', d=days)})\n"
-    text += f"☆ {tr(lang, 'plan_today')}: <b>{today}</b>\n"
-    if not prem and not admin:
-        text += f"{LINE}\n♤ <b>{tr(lang, 'plan_perks')}</b>\n{perk_lines()}"
-    text += f"\n{LINE}"
-    kb = None
-    if not prem and not admin and OWNER_USERNAME:
-        kb = InlineKeyboardMarkup([[btn(f"♛ {tr(lang, 'b_buy')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}")]])
+    text, kb = plan_view(user, lang)
     await m.reply(text, reply_markup=kb, quote=True)
+
+
+@app.on_callback_query(filters.regex(r"^plan$"))
+@safe
+async def plan_cb(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    text, kb = plan_view(cq.from_user, lang, with_home=True)
+    await edit(cq.message, text, kb)
 
 
 # ----------------------------------------------------------------------------
@@ -2409,7 +2556,7 @@ async def request_cmd(client: Client, m: Message):
     if not query:
         return await m.reply(tr(lang, "req_usage"), quote=True)
     status = await do_request(m.from_user, query)
-    reply = await m.reply(f"♤ {tr(lang, REQ_TEXT[status], n=REQUEST_LIMIT)}", quote=True)
+    reply = await m.reply(f"📝 {tr(lang, REQ_TEXT[status], n=REQUEST_LIMIT)}", quote=True)
     schedule_delete(reply, m)
 
 
@@ -2432,7 +2579,7 @@ async def requests_cmd(_, m: Message):
     top = counts.most_common(25)
     body = "\n".join(f"<b>{n}×</b> <code>{esc(q[:60])}</code>" for q, n in top) or "none"
     await m.reply(
-        f"♤ <b>Most Requested</b> ({len(rows)} pending)\n{LINE}\n{body}\n{LINE}\n"
+        f"📝 <b>Most Requested</b> ({len(rows)} pending)\n{LINE}\n" + quote(body, expandable=len(top) > 8) + "\n"
         "<i>When you add a matching file, the users are told automatically.</i>",
         quote=True,
     )
@@ -2455,49 +2602,49 @@ async def safe_lookup(query: str, min_score: float = 0.72, timeout: float = None
 
 
 def info_line(info: dict) -> str:
-    """'◇ Inception (2010)  ★ 8.8' - one line for the search page."""
-    line = f"◇ <b>{esc(info['title'])}</b>"
+    """'🎬 Inception (2010)  ⭐ 8.8' - one line for the search page."""
+    line = f"🎬 <b>{esc(info['title'])}</b>"
     if info.get("year"):
         line += f" ({esc(info['year'])})"
     if info.get("rating"):
-        line += f"  ★ {esc(info['rating'])}"
+        line += f"  ⭐ {esc(info['rating'])}"
     return line
 
 
 def info_text(info: dict, lang: str = "en") -> str:
-    head = f"◇ <b>{esc(info['title'])}</b>" + (f" ({esc(info['year'])})" if info.get("year") else "")
+    head = f"🎬 <b>{esc(info['title'])}</b>" + (f" ({esc(info['year'])})" if info.get("year") else "")
     bits = []
     if info.get("rating"):
-        bits.append(f"★ <b>{esc(info['rating'])}</b>/10")
-    bits.append("♧ Series" if info.get("type") == "series" else "☆ Movie")
+        bits.append(f"⭐ <b>{esc(info['rating'])}</b>/10")
+    bits.append("📺 Series" if info.get("type") == "series" else "🎞 Movie")
     if info.get("runtime"):
-        bits.append(f"◇ {esc(info['runtime'])}")
-    lines = [head, LINE, "  ┃  ".join(bits)]
+        bits.append(f"⏱ {esc(info['runtime'])}")
+    lines = ["  ┃  ".join(bits)]
     if info.get("genres"):
-        lines.append(f"♤ {esc(', '.join(info['genres'][:4]))}")
+        lines.append(f"🎭 {esc(', '.join(info['genres'][:4]))}")
     if info.get("director"):
-        lines.append(f"♛ {esc(', '.join(info['director'][:2]))}")
+        lines.append(f"🎥 {esc(', '.join(info['director'][:2]))}")
     if info.get("cast"):
-        lines.append(f"♧ {esc(', '.join(info['cast'][:5]))}")
-    body = "\n".join(lines)
+        lines.append(f"👥 {esc(', '.join(info['cast'][:5]))}")
+    body = f"{head}\n{LINE}\n" + quote("\n".join(lines))
     plot = (info.get("plot") or "").strip()
-    room = 960 - plain_len(body) - len(LINE)  # a photo caption holds 1024 characters
+    room = 930 - plain_len(body) - len(LINE)  # a photo caption holds 1024 characters (the Powered by line needs ~60)
     if plot and room > 80:
         if len(plot) > room:
             plot = plot[: room - 1].rsplit(" ", 1)[0] + "…"
-        body += f"\n\n<i>{esc(plot)}</i>"
-    return body + f"\n{LINE}"
+        body += "\n" + quote(f"<i>{esc(plot)}</i>")
+    return body + "\n" + powered_by(lang)
 
 
 def info_keyboard(info: dict, lang: str = "en"):
-    first = [btn(f"▶ {tr(lang, 'b_trailer')}", BLUE, url=info["trailer"])]
+    first = [btn(f"▶️ {tr(lang, 'b_trailer')}", BLUE, url=info["trailer"])]
     if info.get("imdb_url"):
-        first.append(InlineKeyboardButton("★ IMDb", url=info["imdb_url"]))
+        first.append(InlineKeyboardButton("⭐ IMDb", url=info["imdb_url"]))
     return InlineKeyboardMarkup(
         [
             first,
-            [btn(f"¤ {tr(lang, 'b_findbot')}", GREEN, callback_data=f"is|{info['id']}"[:64])],
-            [btn(f"× {tr(lang, 'b_close')} ×", RED, callback_data="close")],
+            [btn(f"🔎 {tr(lang, 'b_findbot')}", GREEN, callback_data=f"is|{info['id']}"[:64])],
+            [btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")],
         ]
     )
 
@@ -2546,7 +2693,7 @@ async def info_cmd(client: Client, m: Message):
         pass
     info = await safe_lookup(query, min_score=0.45, timeout=8)
     if not info:
-        reply = await m.reply(f"¤ {tr(lang, 'info_nf')}", quote=True)
+        reply = await m.reply(f"😕 {tr(lang, 'info_nf')}", quote=True)
         return schedule_delete(reply, m)
     await send_info_card(m, info, lang, quote=True, delete_also=(m,))
 
@@ -2594,7 +2741,7 @@ TREND_SHORTCUTS = {
 
 
 def trend_menu_view(lang: str):
-    text = f"✦ <b>{tr(lang, 'trend_title')}</b>\n{LINE}\n♤ {tr(lang, 'trend_pick')}\n{LINE}"
+    text = f"🔥 <b>{tr(lang, 'trend_title')}</b>\n{LINE}\n" + quote(f"💡 {tr(lang, 'trend_pick')}")
     rows = []
     for pair in TREND_ROWS:
         rows.append(
@@ -2608,17 +2755,17 @@ def trend_menu_view(lang: str):
             ]
         )
     rows.append([btn(f"🎭 {tr(lang, 'c_gn')}", GREEN, callback_data="tg")])
-    rows.append([InlineKeyboardButton(f"□ {tr(lang, 'b_home')}", callback_data="home")])
+    rows.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
     return text, InlineKeyboardMarkup(rows)
 
 
 def trend_genre_view(lang: str):
-    text = f"🎭 <b>{tr(lang, 'c_gn')}</b>\n{LINE}\n♤ {tr(lang, 'trend_pick')}\n{LINE}"
+    text = f"🎭 <b>{tr(lang, 'c_gn')}</b>\n{LINE}\n" + quote(f"💡 {tr(lang, 'trend_pick')}")
     buttons = [
         InlineKeyboardButton(tr(lang, "g_" + g), callback_data=f"tl|g_{g}|0") for g in trendlists.GENRES
     ]
     rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
-    rows.append([InlineKeyboardButton(f"« {tr(lang, 'b_back')}", callback_data="trend")])
+    rows.append([InlineKeyboardButton(f"⬅️ {tr(lang, 'b_back')}", callback_data="trend")])
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -2632,31 +2779,32 @@ async def trend_list_view(key: str, page: int, lang: str):
     pages = max(math.ceil(len(items) / TREND_PER_PAGE), 1)
     page = min(max(page, 0), pages - 1)
     start = page * TREND_PER_PAGE
-    text = f"{icon} <b>{esc(label)}</b>\n{LINE}\n"
+    head = []
     if key in ("sm", "om", "os"):
-        text += f"◇ <i>{tr(lang, 'd_' + key)}</i>\n"
+        head.append(f"🌏 <i>{tr(lang, 'd_' + key)}</i>")
     if pages > 1:
-        text += f"□ {tr(lang, 'page')} <b>{page + 1}/{pages}</b>\n"
-    text += f"{LINE}\n▼ {tr(lang, 'trend_tap')}"
+        head.append(f"📄 {tr(lang, 'page')} <b>{page + 1}/{pages}</b>")
+    head.append(f"👇 {tr(lang, 'trend_tap')}")
+    text = f"{icon} <b>{esc(label)}</b>\n{LINE}\n" + quote("\n".join(head))
     rows = []
     for i, it in enumerate(items[start:start + TREND_PER_PAGE], start + 1):
-        name = f"{i}. {it['title'][:26]}"
+        name = f"{rank_icon(i)} {it['title'][:26]}"
         if it.get("year"):
             name += f" ({it['year']})"
         if it.get("rating"):
-            name += f" ★{it['rating']}"
+            name += f" ⭐{it['rating']}"
         if key in trendlists.SHOW_LANG and it.get("lang"):
             name += f" [{it['lang'].title()[:8]}]"
         rows.append([InlineKeyboardButton(name[:60], callback_data=f"ts|{it['id']}")])
     if pages > 1:
         nav = []
         if page > 0:
-            nav.append(InlineKeyboardButton("«", callback_data=f"tl|{key}|{page - 1}"))
-        nav.append(InlineKeyboardButton(f"□ {page + 1}/{pages}", callback_data="noop"))
+            nav.append(InlineKeyboardButton("⬅️", callback_data=f"tl|{key}|{page - 1}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{pages}", callback_data="noop"))
         if page < pages - 1:
-            nav.append(InlineKeyboardButton("»", callback_data=f"tl|{key}|{page + 1}"))
+            nav.append(InlineKeyboardButton("➡️", callback_data=f"tl|{key}|{page + 1}"))
         rows.append(nav)
-    rows.append([InlineKeyboardButton(f"« {tr(lang, 'b_back')}", callback_data="tg" if genre else "trend")])
+    rows.append([InlineKeyboardButton(f"⬅️ {tr(lang, 'b_back')}", callback_data="tg" if genre else "trend")])
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -2664,13 +2812,13 @@ async def _show_trend_list(key: str, lang: str, send, edit_msg=None):
     """Loads a section (with a 'loading' note on the first load) and shows it."""
     wait = edit_msg
     if not trendlists.is_cached(key) and wait is None:
-        wait = await send(f"◇ <b>{tr(lang, 'trend_loading')}</b>", None)
+        wait = await send(f"⏳ <b>{tr(lang, 'trend_loading')}</b>", None)
     elif not trendlists.is_cached(key):
-        await edit(wait, f"◇ <b>{tr(lang, 'trend_loading')}</b>", None)
+        await edit(wait, f"⏳ <b>{tr(lang, 'trend_loading')}</b>", None)
     text, kb = await trend_list_view(key, 0, lang)
     if not text:
-        text = f"▲ {tr(lang, 'trend_fail')}"
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"« {tr(lang, 'b_back')}", callback_data="trend")]])
+        text = f"⚠️ {tr(lang, 'trend_fail')}"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"⬅️ {tr(lang, 'b_back')}", callback_data="trend")]])
     if wait is not None:
         await edit(wait, text, kb)
         return wait
@@ -2733,11 +2881,11 @@ async def trend_list_cb(client: Client, cq: CallbackQuery):
     lang = await lang_of(cq.from_user)
     await cq.answer()  # the list may need a moment to load
     if not trendlists.is_cached(key):
-        await edit(cq.message, f"◇ <b>{tr(lang, 'trend_loading')}</b>", None)
+        await edit(cq.message, f"⏳ <b>{tr(lang, 'trend_loading')}</b>", None)
     text, kb = await trend_list_view(key, int(page), lang)
     if not text:
-        text = f"▲ {tr(lang, 'trend_fail')}"
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"« {tr(lang, 'b_back')}", callback_data="trend")]])
+        text = f"⚠️ {tr(lang, 'trend_fail')}"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"⬅️ {tr(lang, 'b_back')}", callback_data="trend")]])
     await edit(cq.message, text, kb)
 
 
@@ -2865,7 +3013,7 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
     l_opts = sorted(l_counts.items(), key=lambda kv: LANG_ORDER.index(kv[0]))
     s_opts = sorted(s_counts.items())
 
-    def facet_rows(kind, options, label, per_row, cap=12):
+    def facet_rows(kind, options, label, per_row, icon, cap=12):
         if not options or (len(options) < 2 and not sel.get(kind)):
             return []
         buttons = []
@@ -2873,7 +3021,7 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
             active = str(sel.get(kind)) == str(value)
             buttons.append(
                 btn(
-                    f"{'✓ ' if active else ''}{label(value)} ({count})",
+                    f"{'✅' if active else icon} {label(value)} ({count})",
                     GREEN if active else None,
                     callback_data=f"f|{kind}|{value}|{token}",
                 )
@@ -2885,14 +3033,12 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
     page = min(max(page, 0), pages - 1)
     chunk = results[page * RESULTS_PER_PAGE:(page + 1) * RESULTS_PER_PAGE]
 
-    text = (
-        f"¤ <b>{tr(lang, 'results')}</b>\n"
-        + LINE
-        + f"\n□ {tr(lang, 'query')}: <i>{esc(query[:60])}</i>\n"
-        f"□ {tr(lang, 'found')}: <b>{total}</b>  •  {tr(lang, 'page')} <b>{page + 1}/{pages}</b>\n"
-    )
+    head = [
+        f"🔎 <b>{tr(lang, 'query')}</b> : <i>{esc(query[:60])}</i>",
+        f"📂 <b>{tr(lang, 'found')}</b> : <b>{total}</b>  ┃  📄 <b>{tr(lang, 'page')}</b> : <b>{page + 1}/{pages}</b>",
+    ]
     if info:
-        text += info_line(info) + "\n"
+        head.append(info_line(info))
     active_parts = []
     if sel.get("q"):
         active_parts.append(sel["q"])
@@ -2901,20 +3047,21 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
     if sel.get("s"):
         active_parts.append(f"S{int(sel['s']):02d}")
     if active_parts:
-        text += f"◇ {tr(lang, 'filter')}: <b>{' • '.join(active_parts)}</b>\n"
+        head.append(f"🎛 <b>{tr(lang, 'filter')}</b> : <b>{' • '.join(active_parts)}</b>")
     if fuzzy:
-        text += f"¤ <i>{tr(lang, 'no_exact')}</i>\n"
-    text += LINE + f"\n▼ <b>{tr(lang, 'choose')}</b>" if not group_links else LINE + f"\n▼ {tr(lang, 'step2')}"
+        head.append(f"⚠️ <i>{tr(lang, 'no_exact')}</i>")
+    text = f"🎬 <b>{tr(lang, 'results')}</b>\n{LINE}\n" + quote("\n".join(head))
+    text += f"\n👇 <b>{tr(lang, 'choose')}</b>" if not group_links else f"\n👇 {tr(lang, 'step2')}"
 
     rows = []
     if info:
-        rows.append([btn(f"♤ {tr(lang, 'b_info')}", BLUE, callback_data=f"inf|{token}")])
+        rows.append([btn(f"🎬 {tr(lang, 'b_info')}", BLUE, callback_data=f"inf|{token}")])
     if not group_links:  # in a group only the file buttons are shown (no filter rows)
-        rows += facet_rows("q", q_opts, lambda v: v, 3)
-        rows += facet_rows("l", l_opts, lambda v: LANG_NAMES[v], 3)
-        rows += facet_rows("s", s_opts, lambda v: f"S{v:02d}", 4)
+        rows += facet_rows("q", q_opts, lambda v: v, 3, "🎞")
+        rows += facet_rows("l", l_opts, lambda v: LANG_NAMES[v], 3, "🗣")
+        rows += facet_rows("s", s_opts, lambda v: f"S{v:02d}", 4, "📺")
         if active_parts:
-            rows.append([InlineKeyboardButton(f"◇ {tr(lang, 'b_clear')}", callback_data=f"f|x|all|{token}")])
+            rows.append([InlineKeyboardButton(f"🧹 {tr(lang, 'b_clear')}", callback_data=f"f|x|all|{token}")])
 
     for mid, title, size in chunk:
         label = f"{file_icon(title)} {human(size)} ┃ {button_name(title, 40)}"
@@ -2926,28 +3073,25 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
     if pages > 1:
         nav = []
         if page > 0:
-            nav.append(InlineKeyboardButton("«", callback_data=f"pg|{page - 1}|{token}"))
-        nav.append(InlineKeyboardButton(f"□ {page + 1}/{pages}", callback_data="noop"))
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"pg|{page - 1}|{token}"))
+        nav.append(InlineKeyboardButton(f"📄 {page + 1}/{pages}", callback_data="noop"))
         if page < pages - 1:
-            nav.append(InlineKeyboardButton("»", callback_data=f"pg|{page + 1}|{token}"))
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"pg|{page + 1}|{token}"))
         rows.append(nav)
     if not group_links:
-        rows.append([btn(f"× {tr(lang, 'b_close')} ×", RED, callback_data="close")])
+        rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
     return text, InlineKeyboardMarkup(rows)
 
 
 def not_found_text(query: str, lang: str = "en", info: dict = None) -> str:
     return (
-        f"¤ <b>{tr(lang, 'nf_title')}</b>\n"
+        f"😕 <b>{tr(lang, 'nf_title')}</b>\n"
         + LINE
-        + f"\n¤ <i>{esc(query[:60])}</i>\n"
-        + (f"{info_line(info)}\n" if info else "")
-        + f"\n♤ <b>{tr(lang, 'nf_try')}:</b>\n"
-        f"• {tr(lang, 'nf1')}\n"
-        f"• {tr(lang, 'nf2')}\n"
-        f"• {tr(lang, 'nf3')}\n\n"
-        f"♡ {tr(lang, 'nf_req')}\n"
-        + LINE
+        + "\n"
+        + quote(f"🔎 <i>{esc(query[:60])}</i>" + (f"\n{info_line(info)}" if info else ""))
+        + f"\n💡 <b>{tr(lang, 'nf_try')}:</b>\n"
+        + quote(f"• {tr(lang, 'nf1')}\n• {tr(lang, 'nf2')}\n• {tr(lang, 'nf3')}")
+        + f"\n📝 {tr(lang, 'nf_req')}"
     )
 
 
@@ -3010,11 +3154,11 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
             return None
         rows = []
         if info:
-            rows.append([btn(f"♤ {tr(lang, 'b_info')}", BLUE, callback_data=f"inf|{token}")])
-        rows.append([btn(f"♡ {tr(lang, 'b_request')}", GREEN, callback_data=f"rq|{token}")])
+            rows.append([btn(f"🎬 {tr(lang, 'b_info')}", BLUE, callback_data=f"inf|{token}")])
+        rows.append([btn(f"📝 {tr(lang, 'b_request')}", GREEN, callback_data=f"rq|{token}")])
         if SUPPORT_USERNAME:
-            rows.append([btn(f"♡ {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}")])
-        rows.append([btn(f"× {tr(lang, 'b_close')} ×", RED, callback_data="close")])
+            rows.append([btn(f"💬 {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}")])
+        rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
         reply = await reply_with_poster(
             target, info.get("poster") if info else None, not_found_text(query, lang, info),
             InlineKeyboardMarkup(rows), quote,
@@ -3080,7 +3224,7 @@ async def search_cmd(client: Client, m: Message):
     query = m.text.split(None, 1)[1].strip()[:100] if len(m.command) > 1 else ""
     lang = await lang_of(m.from_user)
     if not query:
-        return await m.reply(f"☆ {tr(lang, 'step1')}: <code>/search KGF</code>", quote=True)
+        return await m.reply(f"🎬 {tr(lang, 'step1')}: <code>/search KGF</code>", quote=True)
     if m.chat.id > 0:
         await register_user(m.from_user.id)
     await do_search(client, m, query)
@@ -3112,7 +3256,7 @@ async def recheck_cb(client: Client, cq: CallbackQuery):
         text, kb = await join_view(missing, lang)
         await edit(cq.message, text, kb)
         return
-    await cq.answer("☆ " + tr(lang, "a_thanks"))
+    await cq.answer("🎉 " + tr(lang, "a_thanks"))
     if await deliver_pending(client, cq.from_user, cq_chat_id(cq), lang):
         await cq_delete(cq)
         return
@@ -3203,18 +3347,40 @@ async def page_cb(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-def file_caption(title: str, size: int, lang: str = "en", autodel: bool = True) -> str:
-    text = (
-        f"{file_icon(title)} <b>{esc(tagged(title)[:200])}</b>\n"
-        + LINE
-        + f"\n□ {tr(lang, 'size')}: <b>{human(size)}</b>\n"
-    )
-    if AUTO_DELETE_SECONDS > 0 and autodel:
-        text += f"◇ {tr(lang, 'f_autodel', minutes=minutes())}\n"
-    text += LINE + f"\n✓ <i>{tr(lang, 'save_now')}</i>"
-    if BOT_USERNAME:
-        text += f"\n♧ @{BOT_USERNAME}"
-    return text[:1024]
+def file_caption(title: str, size: int, lang: str = "en", autodel: bool = True, extra: str = "") -> str:
+    """Caption of a sent file in the premium style:
+
+    📁 file name
+    ┃ 🔊 #Hindi #Kannada  /  💾 size · quality   (quote block)
+    ❗ Use VLC Player ...
+    ┃ ⏳ auto-delete note                          (quote block)
+    ┃ ⚡ Powered by AR/Axiom · Join channel        (quote block)
+    """
+    quality, langs, _ = file_meta(f"{title} {extra or ''}")
+
+    def build(name_len: int, with_save: bool) -> str:
+        info = []
+        tags = audio_tags(langs)
+        if tags:
+            info.append(f"🔊 {tags}")
+        meta = f"💾 <b>{tr(lang, 'size')}</b> : <b>{human(size)}</b>"
+        if quality:
+            meta += f"  ┃  🎞 <b>{quality}</b>"
+        info.append(meta)
+        text = f"{file_icon(title)} <b>{esc(tagged(title)[:name_len])}</b>\n\n" + quote("\n".join(info))
+        if (title or "").lower().endswith(".mkv") or langs & {"dual", "multi"}:
+            text += f"\n\n❗ <b>{ptr(lang, 'vlc')}</b>"
+        if AUTO_DELETE_SECONDS > 0 and autodel:
+            text += "\n\n" + quote(f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}")
+        if with_save:
+            text += f"\n\n✅ <i>{tr(lang, 'save_now')}</i>"
+        text += "\n" + powered_by(lang)
+        return text
+
+    text = build(200, True)
+    if len(text) > 1024:  # the raw text (with tags) is longer than a caption may be: shorten the name first
+        text = build(90, False)
+    return text
 
 
 _pending_file: dict = {}  # user id -> file waiting while he chooses a language / joins the channels
@@ -3227,7 +3393,7 @@ async def send_file(client: Client, user, lang: str, msg_id: int, errors: list =
     size = (row or {}).get("size", 0)
     # premium users can keep their files (no auto-delete)
     autodel = AUTO_DELETE_SECONDS > 0 and not (PREMIUM_NO_AUTODELETE and is_premium(user.id))
-    caption = file_caption(title, size, lang, autodel)
+    caption = file_caption(title, size, lang, autodel, (row or {}).get("caption") or "")
     kb = file_keyboard(lang)
     sent = None
 
@@ -3277,7 +3443,7 @@ async def deliver_pending(client: Client, user, chat_id: int, lang: str) -> bool
     if msg_id is None:
         return False
     if limit_reached(user.id):
-        await client.send_message(chat_id, f"▲ {tr(lang, 'a_limit', n=FREE_DAILY_LIMIT)}")
+        await client.send_message(chat_id, f"⚠️ {tr(lang, 'a_limit', n=FREE_DAILY_LIMIT)}")
         return True
     if not await send_file(client, user, lang, msg_id):
         await client.send_message(chat_id, tr(lang, "a_filefail"))
@@ -3299,7 +3465,7 @@ async def again_cb(client: Client, cq: CallbackQuery):
     msg_id = int(cq.data.split("|")[1])
     if not await send_file(client, cq.from_user, lang, msg_id):
         return await cq.answer(tr(lang, "a_filefail"), show_alert=True)
-    await cq.answer(f"□ {tr(lang, 'a_filesent')} ✓")
+    await cq.answer(f"📥 {tr(lang, 'a_filesent')} ✅")
     await cq_delete(cq)  # the notice is not needed any more
 
 
@@ -3326,7 +3492,7 @@ async def get_cb(client: Client, cq: CallbackQuery):
                 tr(lang, "a_startbot"), show_alert=True, url=f"https://t.me/{BOT_USERNAME}?start=go"
             )
         return await cq.answer(tr(lang, "a_filefail"), show_alert=True)
-    await cq.answer(f"□ {tr(lang, 'a_filesent')} ✓")
+    await cq.answer(f"📥 {tr(lang, 'a_filesent')} ✅")
 
 # ----------------------------------------------------------------------------
 # START
@@ -3344,17 +3510,20 @@ async def _startup_scan():
         found, last_id = await scan_db_channel(full=False)
         total = await store.count_files()
         text = (
-            "✓ <b>Bot Started</b>\n"
+            "🚀 <b>Bot Started</b>\n"
             + LINE
-            + f"\n□ New files indexed: <b>{found}</b>\n"
-            f"☆ Total files in database: <b>{total}</b>"
+            + "\n"
+            + quote(
+                f"🔎 <b>New files indexed</b> : <b>{found}</b>\n"
+                f"📁 <b>Total files in database</b> : <b>{total}</b>"
+            )
         )
         if not store.persistent:
-            text += "\n▲ MONGO_URI is not set, data may be lost on restart."
+            text += "\n⚠️ MONGO_URI is not set, data may be lost on restart."
         log.info("Startup index: %s new files, total %s", found, total)
     except Exception as e:
         text = (
-            f"✗ <b>Startup index failed</b>\n{esc(e)}\n\n"
+            f"❌ <b>Startup index failed</b>\n{esc(e)}\n\n"
             "Make the bot an admin in the DB channel, then run /index full."
         )
         log.error("Startup index failed: %s", e)
@@ -3464,7 +3633,8 @@ async def main():
         "on" if POSTER_ON_SEARCH else "off", "on" if EXACT_FIRST else "off",
         "on" if FUZZY_SEARCH else "off", len(PREMIUM), FREE_DAILY_LIMIT or "none",
     )
-    log.info("NEW VERSION LOADED: 3:4 posters + trending sections (Bollywood/Hollywood/South/...)")
+    log.info("Auto-delete: %s", f"{AUTO_DELETE_SECONDS}s" if AUTO_DELETE_SECONDS > 0 else "off")
+    log.info("NEW VERSION LOADED: premium UI (emoji + quote blocks), creator %s", CREATOR_NAME)
     await set_menu_commands()
     asyncio.create_task(trendlists.warm())  # load the trending lists in the background
     if AUTO_INDEX_ON_START:
