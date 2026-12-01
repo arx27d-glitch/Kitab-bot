@@ -3,12 +3,15 @@ import collections
 import functools
 import html
 import io
+import json
 import logging
 import logging.handlers
 import math
 import os
+import random
 import re
 import time
+from urllib.parse import quote as urlquote
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -383,17 +386,100 @@ PT = {
         "vlc": "Use VLC Player to avoid sound issues &amp; switch languages",
         "powered": "Powered by",
         "join": "Join channel",
+        # buttons
+        "b_latest": "Latest",
+        "b_random": "Surprise Me",
+        "b_wl": "Watchlist",
+        "b_hist": "History",
+        "b_myreq": "My Requests",
+        "b_share": "Share Bot",
+        "b_save": "Save",
+        "b_report": "Report",
+        "b_roll": "Roll Again",
+        "b_clear": "Clear All",
+        # pages
+        "latest_title": "Latest Uploads",
+        "latest_sub": "Newest files added to the library. Tap a file to get it.",
+        "latest_empty": "No files in the library yet.",
+        "rnd_title": "Surprise Me",
+        "rnd_sub": "Random picks from the library. Tap a file to get it, or roll again.",
+        "wl_title": "My Watchlist",
+        "wl_tap": "Tap a title to search it, tap 🗑 to remove it.",
+        "wl_empty": "Your watchlist is empty. Tap the ❤️ button under a movie card or a file to save a title.",
+        "wl_added": "Added to your watchlist ✅",
+        "wl_dup": "Already in your watchlist ❤️",
+        "wl_full": "Your watchlist is full ({n}). Remove a title first.",
+        "hist_title": "Recent Searches",
+        "hist_tap": "Tap a name to search it again.",
+        "hist_empty": "No searches yet. Send a movie name to start.",
+        "myreq_title": "My Requests",
+        "myreq_note": "You get a message here as soon as the file is added.",
+        "myreq_empty": "You have no pending requests. Use /request movie name.",
+        "rep_sent": "Report sent to the admins. Thank you! 🙏",
+        "rep_dup": "You already reported this file. The admins will check it.",
+        "share_text": "Find any movie or series in seconds with this bot!",
+        "total_dl": "Total downloads",
+        "lang_lbl": "Language",
+        "top_title": "Top Searches",
+        "help_more": (
+            "🆕 /latest - newest uploads\n"
+            "🎲 /random - surprise me\n"
+            "❤️ /watchlist - my saved titles\n"
+            "🕘 /history - recent searches\n"
+            "📝 /myrequests - my pending requests"
+        ),
     },
     "hi": {
         "vlc": "आवाज़ की दिक्कत से बचने और भाषा बदलने के लिए VLC Player इस्तेमाल करें",
         "powered": "Powered by",
         "join": "चैनल जॉइन करें",
+        "b_latest": "नई फ़ाइलें",
+        "b_random": "सरप्राइज़",
+        "b_wl": "वॉचलिस्ट",
+        "b_hist": "हिस्ट्री",
+        "b_myreq": "मेरी रिक्वेस्ट",
+        "b_share": "बॉट शेयर करें",
+        "b_save": "सेव",
+        "b_report": "रिपोर्ट",
+        "b_roll": "फिर से",
+        "b_clear": "सब हटाएँ",
+        "latest_title": "नई अपलोड फ़ाइलें",
+        "latest_sub": "लाइब्रेरी में अभी जुड़ी नई फ़ाइलें। फ़ाइल पाने के लिए टैप करें।",
+        "latest_empty": "लाइब्रेरी में अभी कोई फ़ाइल नहीं है।",
+        "rnd_title": "सरप्राइज़ मी",
+        "rnd_sub": "लाइब्रेरी से रैंडम पसंद। फ़ाइल पाने के लिए टैप करें या फिर से चुनें।",
+        "wl_title": "मेरी वॉचलिस्ट",
+        "wl_tap": "सर्च करने के लिए नाम पर टैप करें, हटाने के लिए 🗑 दबाएँ।",
+        "wl_empty": "आपकी वॉचलिस्ट खाली है। मूवी कार्ड या फ़ाइल के नीचे ❤️ बटन दबाकर नाम सेव करें।",
+        "wl_added": "वॉचलिस्ट में जोड़ दिया ✅",
+        "wl_dup": "यह पहले से वॉचलिस्ट में है ❤️",
+        "wl_full": "वॉचलिस्ट भर गई है ({n})। पहले कोई नाम हटाएँ।",
+        "hist_title": "हाल की सर्च",
+        "hist_tap": "दोबारा सर्च करने के लिए नाम पर टैप करें।",
+        "hist_empty": "अभी कोई सर्च नहीं। मूवी का नाम भेजकर शुरू करें।",
+        "myreq_title": "मेरी रिक्वेस्ट",
+        "myreq_note": "फ़ाइल जुड़ते ही आपको यहीं मैसेज मिल जाएगा।",
+        "myreq_empty": "आपकी कोई पेंडिंग रिक्वेस्ट नहीं है। /request मूवी का नाम लिखें।",
+        "rep_sent": "रिपोर्ट एडमिन को भेज दी गई। धन्यवाद! 🙏",
+        "rep_dup": "आप इस फ़ाइल की रिपोर्ट पहले ही कर चुके हैं। एडमिन देखेंगे।",
+        "share_text": "इस बॉट से कोई भी मूवी या सीरीज़ सेकंडों में पाएँ!",
+        "total_dl": "कुल डाउनलोड",
+        "lang_lbl": "भाषा",
+        "top_title": "टॉप सर्च",
+        "help_more": (
+            "🆕 /latest - नई अपलोड फ़ाइलें\n"
+            "🎲 /random - सरप्राइज़ मी\n"
+            "❤️ /watchlist - मेरी सेव की हुई लिस्ट\n"
+            "🕘 /history - हाल की सर्च\n"
+            "📝 /myrequests - मेरी पेंडिंग रिक्वेस्ट"
+        ),
     },
 }
 
 
-def ptr(lang: str, key: str) -> str:
-    return PT.get(lang, {}).get(key) or PT["en"][key]
+def ptr(lang: str, key: str, **kw) -> str:
+    text = PT.get(lang, {}).get(key) or PT["en"][key]
+    return text.format(**kw) if kw else text
 
 
 def powered_by(lang: str = "en") -> str:
@@ -822,7 +908,7 @@ async def cq_delete(cq):
 
 
 # buttons that still work when their message is gone (they only need the user, not the message)
-_NO_MESSAGE_OK = ("lg|", "again|", "get|", "recheck", "noop")
+_NO_MESSAGE_OK = ("lg|", "again|", "get|", "recheck", "noop", "wf|", "rp|", "wa|")
 
 
 async def edit(msg: Message, text: str, kb=None):
@@ -960,7 +1046,7 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
             f"• {tr(lang, 'tip4')} <code>KGF </code>"
         )
     )
-    text += f"\n✨ <b>{tr(lang, 'cmds_title')}</b>\n" + quote(tr(lang, "help_cmds"))
+    text += f"\n✨ <b>{tr(lang, 'cmds_title')}</b>\n" + quote(tr(lang, "help_cmds") + "\n" + ptr(lang, "help_more"))
     if is_admin:  # admin / owner commands stay in English
         text += (
             "\n👑 <b>Admin Commands</b>\n"
@@ -982,7 +1068,8 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
                 "/addpremium - give premium (<code>/addpremium user_id 30</code> = 30 days, or reply to the user)\n"
                 "/delpremium - remove premium\n"
                 "/premiums - list premium users\n"
-                "/requests - most requested movies that are not in the library",
+                "/requests - most requested movies that are not in the library\n"
+                "/topsearch - most searched names (since the last restart)",
                 expandable=True,
             )
         )
@@ -1040,6 +1127,17 @@ def link_buttons(lang: str = "en"):
     return row
 
 
+def share_button(lang: str = "en"):
+    """URL button that opens Telegram's share sheet with the bot link."""
+    if not BOT_USERNAME:
+        return None
+    url = (
+        "https://t.me/share/url?url=" + urlquote(f"https://t.me/{BOT_USERNAME}", safe="")
+        + "&text=" + urlquote(ptr(lang, "share_text"), safe="")
+    )
+    return InlineKeyboardButton(f"📤 {ptr(lang, 'b_share')}", url=url)
+
+
 def home_keyboard(lang: str = "en"):
     rows = [
         [
@@ -1048,9 +1146,22 @@ def home_keyboard(lang: str = "en"):
         ],
         [
             btn(f"🔥 {tr(lang, 'b_trending')}", GREEN, callback_data="trend"),
-            btn(f"💎 {tr(lang, 'plan_title')}", BLUE, callback_data="plan"),
+            btn(f"🆕 {ptr(lang, 'b_latest')}", BLUE, callback_data="latest"),
+        ],
+        [
+            btn(f"🎲 {ptr(lang, 'b_random')}", GREEN, callback_data="rnd"),
+            btn(f"❤️ {ptr(lang, 'b_wl')}", BLUE, callback_data="wl"),
+        ],
+        [
+            InlineKeyboardButton(f"🕘 {ptr(lang, 'b_hist')}", callback_data="hist"),
+            btn(f"💎 {tr(lang, 'plan_title')}", GREEN, callback_data="plan"),
         ],
     ]
+    last = [InlineKeyboardButton(f"📝 {ptr(lang, 'b_myreq')}", callback_data="myreq")]
+    share = share_button(lang)
+    if share:
+        last.append(share)
+    rows.append(last)
     links = link_buttons(lang)
     if links:
         rows.append(links)
@@ -1064,11 +1175,21 @@ def back_keyboard(lang: str = "en"):
     return InlineKeyboardMarkup([[InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")]])
 
 
-def file_keyboard(lang: str = "en"):
+def file_keyboard(lang: str = "en", msg_id: int = None):
+    rows = []
+    if msg_id:  # ❤️ save the title to the watchlist, 🚨 tell the admins that the file is broken
+        rows.append(
+            [
+                btn(f"❤️ {ptr(lang, 'b_save')}", BLUE, callback_data=f"wf|{msg_id}"),
+                InlineKeyboardButton(f"🚨 {ptr(lang, 'b_report')}", callback_data=f"rp|{msg_id}"),
+            ]
+        )
     row = link_buttons(lang)
     if OWNER_USERNAME:
         row.append(btn(f"👑 {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}"))
-    return InlineKeyboardMarkup([row]) if row else None
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 async def send_welcome(client: Client, chat_id: int, user, lang: str = "en"):
@@ -1162,6 +1283,7 @@ async def index_message(m: Message, notify: bool = False) -> bool:
     await store.upsert_file(m.id, title, search, media.file_size or 0, media.file_id, caption)
     log.info("Indexed: %s", title)
     if notify:
+        await record_latest(m.id)
         task = asyncio.create_task(notify_requesters(m.id, title, search))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
@@ -2472,7 +2594,7 @@ async def premiums_cmd(_, m: Message):
     )
 
 
-def plan_view(user, lang: str, with_home: bool = False):
+def plan_view(user, lang: str, with_home: bool = False, total: int = None):
     """(text, keyboard) of 'My Plan' (the /myplan command and the 💎 button on the home screen)."""
     admin = user.id in ALL_ADMINS
     prem = is_premium(user.id)
@@ -2490,6 +2612,10 @@ def plan_view(user, lang: str, with_home: bool = False):
         days = max(int((PREMIUM[user.id] - time.time()) // 86400), 0)
         body += f"📅 <b>{tr(lang, 'plan_exp')}</b> : <b>{fmt_date(PREMIUM[user.id])}</b> ({tr(lang, 'plan_days', d=days)})\n"
     body += f"📥 <b>{tr(lang, 'plan_today')}</b> : <b>{today}</b>"
+    if total is not None:
+        body += f"\n📦 <b>{ptr(lang, 'total_dl')}</b> : <b>{total}</b>"
+    if lang in LANGS:
+        body += f"\n🌐 <b>{ptr(lang, 'lang_lbl')}</b> : {LANGS[lang][1]} {LANGS[lang][0]}"
     text = f"💎 <b>{tr(lang, 'plan_title')}</b>\n{LINE}\n" + quote(body)
     if not prem and not admin:
         text += f"\n✨ <b>{tr(lang, 'plan_perks')}</b>\n" + quote(perk_lines())
@@ -2510,7 +2636,7 @@ async def myplan_cmd(client: Client, m: Message):
     lang = await lang_of(user)
     if m.chat.id > 0:
         await register_user(user.id)
-    text, kb = plan_view(user, lang)
+    text, kb = plan_view(user, lang, total=await total_downloads(user.id))
     await m.reply(text, reply_markup=kb, quote=True)
 
 
@@ -2519,7 +2645,7 @@ async def myplan_cmd(client: Client, m: Message):
 async def plan_cb(client: Client, cq: CallbackQuery):
     await cq.answer()
     lang = await lang_of(cq.from_user)
-    text, kb = plan_view(cq.from_user, lang, with_home=True)
+    text, kb = plan_view(cq.from_user, lang, with_home=True, total=await total_downloads(cq.from_user.id))
     await edit(cq.message, text, kb)
 
 
@@ -2643,7 +2769,10 @@ def info_keyboard(info: dict, lang: str = "en"):
     return InlineKeyboardMarkup(
         [
             first,
-            [btn(f"🔎 {tr(lang, 'b_findbot')}", GREEN, callback_data=f"is|{info['id']}"[:64])],
+            [
+                btn(f"🔎 {tr(lang, 'b_findbot')}", GREEN, callback_data=f"is|{info['id']}"[:64]),
+                btn(f"❤️ {ptr(lang, 'b_wl')}", BLUE, callback_data=f"wa|{info['id']}"[:64]),
+            ],
             [btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")],
         ]
     )
@@ -2902,6 +3031,449 @@ async def trend_search_cb(client: Client, cq: CallbackQuery):
 
 
 # ----------------------------------------------------------------------------
+# EXTRA PREMIUM FEATURES
+#   ❤️ Watchlist   🎲 Surprise Me   🆕 Latest uploads   🕘 Recent searches
+#   📝 My requests   🚨 Report a file   📈 Top searches (admin)   📦 total downloads
+# Small lists of a user are saved with store.get_meta / set_meta (JSON), so no change in storage.py.
+# ----------------------------------------------------------------------------
+def spawn(coro):
+    """Runs a coroutine in the background (never blocks the user's reply, errors are only logged)."""
+
+    async def _run():
+        try:
+            await coro
+        except Exception as e:
+            log.warning("Background task failed (%s: %s)", type(e).__name__, e)
+
+    task = asyncio.create_task(_run())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+
+async def meta_list(key: str) -> list:
+    raw = await store.get_meta(key, "")
+    try:
+        data = json.loads(raw) if raw else []
+    except Exception:
+        data = []
+    return data if isinstance(data, list) else []
+
+
+async def meta_save(key: str, items: list):
+    await store.set_meta(key, json.dumps(items, ensure_ascii=False))
+
+
+VOWELS = ["a", "e", "i", "o", "u"]  # find_any(VOWELS) = almost every file of the library
+
+
+# ---------------------------------------------------------------- total downloads of a user
+async def total_downloads(user_id: int) -> int:
+    raw = await store.get_meta(f"dlt:{user_id}", "0")
+    return int(raw) if str(raw).isdigit() else 0
+
+
+async def bump_total(user_id: int):
+    await store.set_meta(f"dlt:{user_id}", str(await total_downloads(user_id) + 1))
+
+
+# ---------------------------------------------------------------- top searches (admin, since the last restart)
+TOP_QUERIES = collections.Counter()
+
+
+def count_query(query: str):
+    key = " ".join(norm(query).split())[:60]
+    if not key:
+        return
+    TOP_QUERIES[key] += 1
+    if len(TOP_QUERIES) > 3000:
+        keep = dict(TOP_QUERIES.most_common(1000))
+        TOP_QUERIES.clear()
+        TOP_QUERIES.update(keep)
+
+
+@app.on_message(filters.command("topsearch") & admin_place & admin_filter)
+@safe
+async def topsearch_cmd(_, m: Message):
+    top = TOP_QUERIES.most_common(15)
+    body = "\n".join(f"{rank_icon(i)} <code>{esc(q)}</code> ┃ <b>{n}×</b>" for i, (q, n) in enumerate(top, 1))
+    await m.reply(
+        f"📈 <b>{ptr('en', 'top_title')}</b> (since the last restart)\n{LINE}\n"
+        + quote(body or "none", expandable=len(top) > 8),
+        quote=True,
+    )
+
+
+# ---------------------------------------------------------------- 🆕 latest uploads
+_latest_ids: list = []  # newest first, the last 30 files that were added (kept in the database too)
+
+
+async def load_latest():
+    _latest_ids[:] = [int(x) for x in await meta_list("latest") if str(x).lstrip("-").isdigit()][:30]
+
+
+async def record_latest(msg_id: int):
+    if msg_id in _latest_ids:
+        _latest_ids.remove(msg_id)
+    _latest_ids.insert(0, msg_id)
+    del _latest_ids[30:]
+    try:
+        await meta_save("latest", _latest_ids)
+    except Exception as e:
+        log.warning("Could not save the latest list (%s)", e)
+
+
+async def latest_rows(limit: int = 10) -> list:
+    rows = []
+    for mid in list(_latest_ids):
+        row = await store.get_file(mid)
+        if row:
+            rows.append((mid, row.get("title") or f"file_{mid}", row.get("size", 0)))
+        if len(rows) >= limit:
+            break
+    if not rows:  # nothing was added since this feature exists: the files with the highest message ids
+        found = list(await store.find_any(VOWELS, limit=3000) or [])
+        found.sort(key=lambda r: r[0], reverse=True)
+        rows = found[:limit]
+    return rows
+
+
+def file_rows(rows, lang: str):
+    """File buttons (tap = the bot sends the file) + Home."""
+    keyboard = [
+        [InlineKeyboardButton(f"{file_icon(title)} {human(size)} ┃ {button_name(title, 40)}", callback_data=f"get|{mid}")]
+        for mid, title, size in rows
+    ]
+    return keyboard
+
+
+def latest_view(rows, lang: str):
+    text = f"🆕 <b>{ptr(lang, 'latest_title')}</b>\n{LINE}\n"
+    if not rows:
+        return text + quote(f"💤 {ptr(lang, 'latest_empty')}"), back_keyboard(lang)
+    text += quote(f"📂 <b>{len(rows)}</b>  ┃  👇 {ptr(lang, 'latest_sub')}")
+    keyboard = file_rows(rows, lang)
+    keyboard.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, InlineKeyboardMarkup(keyboard)
+
+
+@app.on_message(filters.command("latest") & user_place)
+@safe
+async def latest_cmd(client: Client, m: Message):
+    if not m.from_user or not await gate(client, m, m.from_user):
+        return
+    lang = await lang_of(m.from_user)
+    text, kb = latest_view(await latest_rows(), lang)
+    reply = await m.reply(text, reply_markup=kb, quote=True)
+    schedule_delete(reply, m)
+
+
+@app.on_callback_query(filters.regex(r"^latest$"))
+@safe
+async def latest_cb(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    text, kb = latest_view(await latest_rows(), lang)
+    await edit(cq.message, text, kb)
+
+
+# ---------------------------------------------------------------- 🎲 surprise me
+async def random_picks(n: int = 5) -> list:
+    rows = list(await store.find_any(VOWELS, limit=600) or [])
+    random.shuffle(rows)
+    picks, seen = [], set()
+    for mid, title, size in rows:
+        key = moviedb.title_key(title) or title
+        if key in seen:
+            continue
+        seen.add(key)
+        picks.append((mid, title, size))
+        if len(picks) >= n:
+            break
+    return picks
+
+
+def random_view(rows, lang: str):
+    text = f"🎲 <b>{ptr(lang, 'rnd_title')}</b>\n{LINE}\n"
+    if not rows:
+        return text + quote(f"💤 {ptr(lang, 'latest_empty')}"), back_keyboard(lang)
+    text += quote(f"🍿 {ptr(lang, 'rnd_sub')}")
+    keyboard = file_rows(rows, lang)
+    keyboard.append([btn(f"🎲 {ptr(lang, 'b_roll')}", GREEN, callback_data="rnd")])
+    keyboard.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, InlineKeyboardMarkup(keyboard)
+
+
+@app.on_message(filters.command(["random", "surprise"]) & user_place)
+@safe
+async def random_cmd(client: Client, m: Message):
+    if not m.from_user or not await gate(client, m, m.from_user):
+        return
+    lang = await lang_of(m.from_user)
+    text, kb = random_view(await random_picks(), lang)
+    reply = await m.reply(text, reply_markup=kb, quote=True)
+    schedule_delete(reply, m)
+
+
+@app.on_callback_query(filters.regex(r"^rnd$"))
+@safe
+async def random_cb(client: Client, cq: CallbackQuery):
+    await cq.answer("🎲")
+    lang = await lang_of(cq.from_user)
+    text, kb = random_view(await random_picks(), lang)
+    await edit(cq.message, text, kb)
+
+
+# ---------------------------------------------------------------- ❤️ watchlist
+WL_MAX = 30
+WL_MSG = {"ok": "wl_added", "dup": "wl_dup", "full": "wl_full", "bad": "wl_dup"}
+
+
+async def wl_add(user_id: int, title: str) -> str:
+    """'ok', 'dup' (already saved), 'full' or 'bad'."""
+    title = (title or "").strip()[:80]
+    if not title:
+        return "bad"
+    items = await meta_list(f"wl:{user_id}")
+    key = moviedb.title_key(title) or title.lower()
+    if any((moviedb.title_key(t) or str(t).lower()) == key for t in items):
+        return "dup"
+    if len(items) >= WL_MAX:
+        return "full"
+    items.append(title)
+    await meta_save(f"wl:{user_id}", items)
+    return "ok"
+
+
+def wl_view(items: list, lang: str):
+    text = f"❤️ <b>{ptr(lang, 'wl_title')}</b> ({len(items)}/{WL_MAX})\n{LINE}\n"
+    text += quote(f"👇 {ptr(lang, 'wl_tap')}" if items else f"💤 {ptr(lang, 'wl_empty')}")
+    keyboard = [
+        [
+            InlineKeyboardButton(f"🎬 {str(t)[:34]}", callback_data=f"wls|{i}"),
+            btn("🗑", RED, callback_data=f"wld|{i}"),
+        ]
+        for i, t in enumerate(items[:WL_MAX])
+    ]
+    keyboard.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, InlineKeyboardMarkup(keyboard)
+
+
+@app.on_message(filters.command("watchlist") & user_place)
+@safe
+async def watchlist_cmd(client: Client, m: Message):
+    if not m.from_user or not await gate(client, m, m.from_user):
+        return
+    lang = await lang_of(m.from_user)
+    text, kb = wl_view(await meta_list(f"wl:{m.from_user.id}"), lang)
+    reply = await m.reply(text, reply_markup=kb, quote=True)
+    schedule_delete(reply, m)
+
+
+@app.on_callback_query(filters.regex(r"^wl$"))
+@safe
+async def wl_open_cb(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    text, kb = wl_view(await meta_list(f"wl:{cq.from_user.id}"), lang)
+    await edit(cq.message, text, kb)
+
+
+@app.on_callback_query(filters.regex(r"^wls\|\d+$"))
+@safe
+async def wl_search_cb(client: Client, cq: CallbackQuery):
+    lang = await lang_of(cq.from_user)
+    items = await meta_list(f"wl:{cq.from_user.id}")
+    i = int(cq.data.split("|")[1])
+    if i >= len(items):
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    await cq.answer()
+    await search_from_callback(client, cq, str(items[i]))
+
+
+@app.on_callback_query(filters.regex(r"^wld\|\d+$"))
+@safe
+async def wl_remove_cb(client: Client, cq: CallbackQuery):
+    lang = await lang_of(cq.from_user)
+    key = f"wl:{cq.from_user.id}"
+    items = await meta_list(key)
+    i = int(cq.data.split("|")[1])
+    if i < len(items):
+        items.pop(i)
+        await meta_save(key, items)
+    await cq.answer("🗑")
+    text, kb = wl_view(items, lang)
+    await edit(cq.message, text, kb)
+
+
+@app.on_callback_query(filters.regex(r"^wa\|"))
+@safe
+async def wl_add_info_cb(client: Client, cq: CallbackQuery):
+    """❤️ button under a movie info card."""
+    lang = await lang_of(cq.from_user)
+    info = _info_by_id.get(cq.data.split("|", 1)[1])
+    if not info:
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    title = info["title"] + (f" ({info['year']})" if info.get("year") else "")
+    status = await wl_add(cq.from_user.id, title)
+    await cq.answer(ptr(lang, WL_MSG[status], n=WL_MAX), show_alert=status == "full")
+
+
+@app.on_callback_query(filters.regex(r"^wf\|\d+$"))
+@safe
+async def wl_add_file_cb(client: Client, cq: CallbackQuery):
+    """❤️ Save button under a sent file."""
+    lang = await lang_of(cq.from_user)
+    row = await store.get_file(int(cq.data.split("|")[1]))
+    if not row:
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    raw_title = row.get("title") or ""
+    try:
+        title = moviedb.clean_title(raw_title) or raw_title
+    except Exception:
+        title = raw_title
+    status = await wl_add(cq.from_user.id, title)
+    await cq.answer(ptr(lang, WL_MSG[status], n=WL_MAX), show_alert=status == "full")
+
+
+# ---------------------------------------------------------------- 🕘 recent searches
+HIST_MAX = 10
+
+
+async def hist_add(user_id: int, query: str):
+    q = (query or "").strip()[:60]
+    if not q:
+        return
+    items = [x for x in await meta_list(f"hs:{user_id}") if isinstance(x, str) and x.lower() != q.lower()]
+    items.insert(0, q)
+    del items[HIST_MAX:]
+    await meta_save(f"hs:{user_id}", items)
+
+
+def hist_view(items: list, lang: str):
+    text = f"🕘 <b>{ptr(lang, 'hist_title')}</b>\n{LINE}\n"
+    text += quote(f"👇 {ptr(lang, 'hist_tap')}" if items else f"💤 {ptr(lang, 'hist_empty')}")
+    keyboard = [[InlineKeyboardButton(f"🔎 {str(q)[:40]}", callback_data=f"hss|{i}")] for i, q in enumerate(items)]
+    if items:
+        keyboard.append([btn(f"🧹 {ptr(lang, 'b_clear')}", RED, callback_data="hsx")])
+    keyboard.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, InlineKeyboardMarkup(keyboard)
+
+
+@app.on_message(filters.command("history") & user_place)
+@safe
+async def history_cmd(client: Client, m: Message):
+    if not m.from_user or not await gate(client, m, m.from_user):
+        return
+    lang = await lang_of(m.from_user)
+    text, kb = hist_view(await meta_list(f"hs:{m.from_user.id}"), lang)
+    reply = await m.reply(text, reply_markup=kb, quote=True)
+    schedule_delete(reply, m)
+
+
+@app.on_callback_query(filters.regex(r"^hist$"))
+@safe
+async def hist_open_cb(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    text, kb = hist_view(await meta_list(f"hs:{cq.from_user.id}"), lang)
+    await edit(cq.message, text, kb)
+
+
+@app.on_callback_query(filters.regex(r"^hss\|\d+$"))
+@safe
+async def hist_search_cb(client: Client, cq: CallbackQuery):
+    lang = await lang_of(cq.from_user)
+    items = await meta_list(f"hs:{cq.from_user.id}")
+    i = int(cq.data.split("|")[1])
+    if i >= len(items):
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    await cq.answer()
+    await search_from_callback(client, cq, str(items[i]))
+
+
+@app.on_callback_query(filters.regex(r"^hsx$"))
+@safe
+async def hist_clear_cb(client: Client, cq: CallbackQuery):
+    await store.set_meta(f"hs:{cq.from_user.id}", "[]")
+    await cq.answer("🧹")
+    lang = await lang_of(cq.from_user)
+    text, kb = hist_view([], lang)
+    await edit(cq.message, text, kb)
+
+
+# ---------------------------------------------------------------- 📝 my requests
+async def myreq_view(user_id: int, lang: str):
+    try:
+        rows = await store.all_requests()
+    except Exception:
+        rows = []
+    mine = [raw for uid, _, raw in rows if str(uid) == str(user_id)]
+    text = f"📝 <b>{ptr(lang, 'myreq_title')}</b> ({len(mine)}/{REQUEST_LIMIT})\n{LINE}\n"
+    if mine:
+        body = "\n".join(f"🎬 {esc(str(r)[:60])}" for r in mine[:25])
+        text += quote(body, expandable=len(mine) > 8) + f"\n🔔 <i>{ptr(lang, 'myreq_note')}</i>"
+    else:
+        text += quote(f"💤 {ptr(lang, 'myreq_empty')}")
+    return text, back_keyboard(lang)
+
+
+@app.on_message(filters.command("myrequests") & user_place)
+@safe
+async def myrequests_cmd(client: Client, m: Message):
+    if not m.from_user or not await gate(client, m, m.from_user):
+        return
+    lang = await lang_of(m.from_user)
+    text, kb = await myreq_view(m.from_user.id, lang)
+    reply = await m.reply(text, reply_markup=kb, quote=True)
+    schedule_delete(reply, m)
+
+
+@app.on_callback_query(filters.regex(r"^myreq$"))
+@safe
+async def myreq_cb(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    text, kb = await myreq_view(cq.from_user.id, lang)
+    await edit(cq.message, text, kb)
+
+
+# ---------------------------------------------------------------- 🚨 report a broken file
+_reports: dict = {}
+
+
+@app.on_callback_query(filters.regex(r"^rp\|\d+$"))
+@safe
+async def report_cb(client: Client, cq: CallbackQuery):
+    lang = await lang_of(cq.from_user)
+    mid = int(cq.data.split("|")[1])
+    key = (cq.from_user.id, mid)
+    if time.time() - _reports.get(key, 0) < 3600:
+        return await cq.answer(ptr(lang, "rep_dup"), show_alert=True)
+    if len(_reports) > 3000:
+        _reports.clear()
+    _reports[key] = time.time()
+    row = await store.get_file(mid)
+    title = (row or {}).get("title") or f"file_{mid}"
+    card = (
+        "🚨 <b>File Reported</b>\n"
+        + LINE
+        + f"\n{user_tag(cq.from_user)}\n"
+        + quote(
+            f"{file_icon(title)} <b>{esc(title[:150])}</b>\n"
+            f"🆔 <b>DB message id</b> : <code>{mid}</code>\n"
+            f"🕒 <b>Time</b> : {now_ist()}"
+        )
+        + "\n💡 <i>Fix or delete the file, then tell the user with</i> <code>/sent your text</code>"
+    )
+    if AUTO_GROUP:
+        group_text(AUTO_GROUP, card)
+    else:
+        spawn(notify_admins(card))
+    await cq.answer(ptr(lang, "rep_sent"), show_alert=True)
+
+
+# ----------------------------------------------------------------------------
 # SEARCH
 # ----------------------------------------------------------------------------
 _search_cache: dict = {}
@@ -3104,6 +3676,7 @@ def not_found_text(query: str, lang: str = "en", info: dict = None) -> str:
             "addadmin", "deladmin", "admins", "setstart", "delstart", "del", "dbset", "sent", "language", "search", "s", "movie", "diag", "addgroup", "delgroup", "groups", "logs", "ban", "unban", "banned", "ping",
             "info", "trending", "popular", "bollywood", "hollywood", "south", "otherwood", "hindiseries",
             "englishseries", "newreleases", "request", "requests", "myplan", "addpremium", "delpremium", "premiums",
+            "latest", "random", "watchlist", "history", "myrequests", "topsearch",
         ]
     )
 )
@@ -3147,6 +3720,8 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
     cache_query(token, query)
     text, kb = await build_page(query, 0, token, lang, chat_id < 0, info_task)
     info = _info_cache.get(token)
+    if not silent:
+        count_query(query)
 
     if not text:
         log_movie_request(user, query)
@@ -3166,6 +3741,8 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
         schedule_delete(reply, *delete_also)
         return reply
 
+    if not silent:
+        spawn(hist_add(user.id, query))
     reply = await reply_with_poster(target, info.get("poster") if info else None, text, kb, quote)
     schedule_delete(reply, *delete_also)
     return reply
@@ -3394,7 +3971,7 @@ async def send_file(client: Client, user, lang: str, msg_id: int, errors: list =
     # premium users can keep their files (no auto-delete)
     autodel = AUTO_DELETE_SECONDS > 0 and not (PREMIUM_NO_AUTODELETE and is_premium(user.id))
     caption = file_caption(title, size, lang, autodel, (row or {}).get("caption") or "")
-    kb = file_keyboard(lang)
+    kb = file_keyboard(lang, msg_id)
     sent = None
 
     # 0) optional: small files are re-uploaded with the tag in the REAL file name
@@ -3432,6 +4009,7 @@ async def send_file(client: Client, user, lang: str, msg_id: int, errors: list =
 
     log_file_sent(user, title, size)
     count_download(user.id)
+    spawn(bump_total(user.id))
     if autodel:
         schedule_file_delete(client, sent, user, lang, msg_id, title)
     return sent
@@ -3544,6 +4122,11 @@ async def set_menu_commands():
         BotCommand("south", "South Indian top 10"),
         BotCommand("request", "Request a movie: /request name"),
         BotCommand("myplan", "My plan and downloads"),
+        BotCommand("latest", "Latest uploads"),
+        BotCommand("random", "Surprise me with a movie"),
+        BotCommand("watchlist", "My saved titles"),
+        BotCommand("history", "My recent searches"),
+        BotCommand("myrequests", "My pending requests"),
     ]
     admin_cmds = user_cmds + [
         BotCommand("stats", "Bot statistics"),
@@ -3565,6 +4148,7 @@ async def set_menu_commands():
         BotCommand("delpremium", "Remove premium"),
         BotCommand("premiums", "List premium users"),
         BotCommand("requests", "Most requested movies"),
+        BotCommand("topsearch", "Most searched names"),
     ]
     owner_cmds = admin_cmds + [
         BotCommand("addadmin", "Add an admin"),
@@ -3591,6 +4175,7 @@ async def main():
         store.notify = notify_admins  # tells admins when a MongoDB gets full
     await load_admins()
     await load_premium()
+    await load_latest()
     BANNED.update(int(x) for x in (await store.get_meta("banned", "")).split() if x.lstrip("-").isdigit())
     saved_db = await store.get_meta("db_channel", "")
     if saved_db.lstrip("-").isdigit():
