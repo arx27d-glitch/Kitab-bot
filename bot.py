@@ -15,7 +15,7 @@ from urllib.parse import quote as urlquote
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
-from pyrogram import Client, StopPropagation, enums, filters, idle
+from pyrogram import Client, StopPropagation, enums, filters, idle, raw
 from pyrogram.errors import (
     FloodWait,
     InputUserDeactivated,
@@ -1080,7 +1080,8 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
                 "/addadmin - add an admin\n"
                 "/deladmin - remove an admin\n"
                 "/del - delete a file from the database (<code>/del name</code> or <code>/del id</code>)\n"
-                "/dbset - set the database channel (<code>/dbset -100...</code>)",
+                "/dbset - set the database channel (<code>/dbset -100...</code>)\n"
+                "/emoji - premium emoji (<code>/emoji pack link</code>, <code>/emoji mode auto|on|off</code>)",
                 expandable=True,
             )
         )
@@ -1259,6 +1260,400 @@ async def join_view(missing, lang: str = "en"):
 
 
 # ----------------------------------------------------------------------------
+# PREMIUM EMOJI (Telegram custom emoji) in every message and on every button
+#
+# Telegram rule (Bot API 9.4): a bot may use custom emoji in the messages it sends directly to private chats,
+# groups and supergroups when the OWNER of the bot has Telegram Premium. Not in channels.
+#
+# How it works here:
+#   * the owner gives the bot the custom emoji ids once (/emoji pack <link of an emoji pack> or /emoji set)
+#   * every outgoing HTML text is changed automatically: 🎬 becomes <emoji id="...">🎬</emoji>
+#     (the normal emoji stays inside as fallback)
+#   * the first emoji of every button text becomes the button's icon (icon_custom_emoji_id)
+#   * mode auto = premium emoji only while the owner has Premium (checked every 30 minutes),
+#     otherwise the normal emoji are sent. /emoji mode on|off|auto changes it.
+#   * if Telegram ever rejects a message because of the custom emoji, the same message is sent again with
+#     normal emoji, and after 3 such cases the premium emoji switch themselves off (admins are told).
+# ----------------------------------------------------------------------------
+def _bare(emoji: str) -> str:
+    """Emoji without the variation selector (❤️ and ❤ are the same key)."""
+    return (emoji or "").replace("\ufe0f", "")
+
+
+_TAG_SPLIT = re.compile(r"(<[^>]*>)")
+_NO_EMOJI_TAGS = re.compile(r"<(code|pre|emoji)[\s>]", re.I)
+
+
+class PremiumEmoji:
+    def __init__(self):
+        mode = env("PREMIUM_EMOJI", "auto").lower()
+        self.mode = mode if mode in ("auto", "on", "off") else "auto"
+        self.map = {}  # emoji (no FE0F) -> custom emoji id
+        self.owner_premium = None  # True / False, None = not checked yet
+        self.tripped = False  # switched off after Telegram rejected the custom emoji
+        self.failures = 0
+        self._regex = None
+
+    @property
+    def active(self) -> bool:
+        if self.tripped or self._regex is None or self.mode == "off":
+            return False
+        return self.mode == "on" or bool(self.owner_premium)
+
+    def rebuild(self):
+        keys = sorted((k for k in self.map if k and not k.isascii()), key=len, reverse=True)
+        if not keys:
+            self._regex = None
+            return
+        parts = ["\ufe0f?".join(re.escape(c) for c in k) + "\ufe0f?" for k in keys]
+        self._regex = re.compile("|".join(parts))
+
+    def _repl(self, m):
+        s = m.group(0)
+        cid = self.map.get(_bare(s))
+        return f'<emoji id="{cid}">{s}</emoji>' if cid else s
+
+    def apply(self, text: str) -> str:
+        """HTML text -> the same text with <emoji id=...> around every emoji that has a custom emoji id."""
+        if not text or not self.active:
+            return text
+        out, skip = [], 0
+        for part in _TAG_SPLIT.split(text):
+            if part.startswith("<") and part.endswith(">"):
+                if _NO_EMOJI_TAGS.match(part):
+                    skip += 1
+                elif re.match(r"</(code|pre|emoji)\s*>", part, re.I):
+                    skip = max(skip - 1, 0)
+                out.append(part)
+            elif skip or not part:
+                out.append(part)
+            else:
+                out.append(self._regex.sub(self._repl, part))
+        return "".join(out)
+
+    def leading(self, text: str):
+        """Button text: ('custom emoji id', 'text without its first emoji') or (None, text)."""
+        if not self.active:
+            return None, text
+        m = self._regex.match(text or "")
+        if not m:
+            return None, text
+        cid = self.map.get(_bare(m.group(0)))
+        rest = text[m.end():].lstrip()
+        return (cid, rest) if cid and rest else (None, text)  # a button must keep some text
+
+
+PE = PremiumEmoji()
+
+
+def install_premium_emoji_hooks():
+    """One hook for all texts (the HTML parser) and one for all buttons: nothing else in the bot has to change."""
+    try:
+        from pyrogram.parser import html as _html_parser
+
+        _orig_parse = _html_parser.HTML.parse
+
+        async def _parse(self, text, *args, **kwargs):
+            try:
+                text = PE.apply(text)
+            except Exception as e:
+                log.warning("Premium emoji could not be applied (%s)", e)
+            return await _orig_parse(self, text, *args, **kwargs)
+
+        _html_parser.HTML.parse = _parse
+    except Exception as e:
+        log.warning("Premium emoji: text hook not installed (%s)", e)
+
+    try:
+        _orig_init = InlineKeyboardButton.__init__
+
+        def _init(self, text, *args, **kwargs):
+            if PE.active and "icon_custom_emoji_id" not in kwargs:
+                cid, rest = PE.leading(text)
+                if cid:
+                    try:
+                        return _orig_init(self, rest, *args, icon_custom_emoji_id=cid, **kwargs)
+                    except TypeError:  # this library version has no button icons: keep the normal emoji
+                        pass
+            return _orig_init(self, text, *args, **kwargs)
+
+        InlineKeyboardButton.__init__ = _init
+    except Exception as e:
+        log.warning("Premium emoji: button hook not installed (%s)", e)
+
+
+def strip_custom_emoji(request) -> bool:
+    """Removes the custom emoji from a raw send/edit request. True if something was removed."""
+    changed = False
+    try:
+        entities = getattr(request, "entities", None)
+        if entities:
+            keep = [x for x in entities if not isinstance(x, raw.types.MessageEntityCustomEmoji)]
+            if len(keep) != len(entities):
+                request.entities = keep
+                changed = True
+        markup = getattr(request, "reply_markup", None)
+        for row in getattr(markup, "rows", None) or []:
+            for button in getattr(row, "buttons", None) or []:
+                style = getattr(button, "style", None)
+                if style is not None and getattr(style, "icon", None):
+                    style.icon = None
+                    changed = True
+    except Exception as e:
+        log.warning("Could not strip the custom emoji (%s)", e)
+    return changed
+
+
+def install_emoji_guard(client):
+    """If Telegram refuses a message because of the custom emoji, it is sent again with normal emoji."""
+    original = client.invoke
+    keywords = ("EMOJI", "ENTIT", "DOCUMENT_INVALID", "PREMIUM", "STYLE")
+
+    async def invoke(query, *args, **kwargs):
+        try:
+            return await original(query, *args, **kwargs)
+        except RPCError as e:
+            name = str(getattr(e, "ID", "") or type(e).__name__).upper()
+            if not (PE.active and any(k in name for k in keywords)) or not strip_custom_emoji(query):
+                raise
+            log.warning("Telegram refused the custom emoji (%s), sending again with normal emoji", name)
+            result = await original(query, *args, **kwargs)  # if this fails too, the error is raised
+            PE.failures += 1
+            if PE.failures >= 3 and not PE.tripped:
+                PE.tripped = True
+                spawn(
+                    notify_admins(
+                        "⚠️ <b>Premium emoji switched off</b>\n"
+                        "Telegram refused them 3 times (is the owner's Premium active?). "
+                        "Normal emoji are used now. Use /emoji mode auto to try again."
+                    )
+                )
+            return result
+
+    client.invoke = invoke
+
+
+install_premium_emoji_hooks()
+install_emoji_guard(app)
+
+
+async def pe_load():
+    raw_map = await store.get_meta("pemoji_map", "")
+    try:
+        data = json.loads(raw_map) if raw_map else {}
+    except Exception:
+        data = {}
+    PE.map = {str(k): str(v) for k, v in data.items() if str(v).isdigit()} if isinstance(data, dict) else {}
+    mode = await store.get_meta("pemoji_mode", "")
+    if mode in ("auto", "on", "off"):
+        PE.mode = mode
+    PE.rebuild()
+
+
+async def pe_save():
+    await store.set_meta("pemoji_map", json.dumps(PE.map, ensure_ascii=False))
+    PE.rebuild()
+
+
+async def pe_refresh():
+    """Has the owner Telegram Premium? (the env ADMINS are the owners)"""
+    seen = False
+    premium = False
+    for uid in ADMINS:
+        try:
+            user = await app.get_users(uid)
+        except Exception as e:
+            log.info("Could not read the profile of owner %s (%s)", uid, e)
+            continue
+        seen = True
+        premium = premium or bool(getattr(user, "is_premium", False))
+    if seen:
+        if premium != PE.owner_premium:
+            log.info("Owner has Telegram Premium: %s -> premium emoji %s", premium, "ON" if premium else "OFF")
+        PE.owner_premium = premium
+
+
+async def pe_loop():
+    while True:
+        await asyncio.sleep(1800)
+        try:
+            await pe_refresh()
+        except Exception as e:
+            log.warning("Premium status check failed (%s)", e)
+
+
+# every emoji that the bot itself uses (read from this file, so the list is always up to date)
+_EMOJI_SCAN = re.compile(
+    "(?:[0-9#*]\ufe0f?\u20e3"
+    "|[\U0001F300-\U0001FAFF]\ufe0f?"
+    "|[\u2600-\u27BF]\ufe0f?"
+    "|[\u2B05-\u2B07\u2B1B\u2B1C\u2B50\u2B55\u231A\u231B\u23E9-\u23FA\u2139\u203C\u2049\u25B6\u25C0\u2122\u2194-\u21AA]\ufe0f?)"
+)
+_NOT_EMOJI = set("↗☆♡♧♤♛✓✗✦✔✘✱✲✳✴✵✶✷✸✹✺✻✼✽✾✿❀❁❂❃❄❅❆❇❈❉❊❋❍❏❐❑❒")
+_bot_emojis_cache = None
+
+
+def bot_emojis() -> list:
+    global _bot_emojis_cache
+    if _bot_emojis_cache is None:
+        try:
+            with open(__file__, encoding="utf-8") as f:
+                source = f.read()
+        except Exception:
+            source = ""
+        found = []
+        for m in _EMOJI_SCAN.finditer(source):
+            key = _bare(m.group(0))
+            if key and key not in found and key[0] not in _NOT_EMOJI:
+                found.append(key)
+        _bot_emojis_cache = found
+    return _bot_emojis_cache
+
+
+def custom_emojis_of(msg) -> dict:
+    """{emoji: custom emoji id} for every premium emoji inside a message (text or caption)."""
+    text = str(msg.text or msg.caption or "")
+    entities = msg.entities or msg.caption_entities or []
+    utf16 = text.encode("utf-16-le", "surrogatepass")
+    found = {}
+    for e in entities:
+        cid = getattr(e, "custom_emoji_id", None)
+        if not cid:
+            continue
+        base = utf16[e.offset * 2:(e.offset + e.length) * 2].decode("utf-16-le", "ignore")
+        key = _bare(base)
+        if key:
+            found[key] = str(cid)
+    return found
+
+
+async def fetch_emoji_pack(short_name: str):
+    """(title, {emoji: custom emoji id}) of a public emoji pack."""
+    result = await app.invoke(
+        raw.functions.messages.GetStickerSet(
+            stickerset=raw.types.InputStickerSetShortName(short_name=short_name), hash=0
+        )
+    )
+    found = {}
+    for doc in getattr(result, "documents", None) or []:
+        for attr in doc.attributes:
+            if isinstance(attr, raw.types.DocumentAttributeCustomEmoji) and attr.alt:
+                found.setdefault(_bare(attr.alt), str(doc.id))
+    title = getattr(getattr(result, "set", None), "title", None) or short_name
+    return title, found
+
+
+def pack_name(arg: str) -> str:
+    m = re.search(r"(?:t\.me|telegram\.me)/(?:addemoji|addstickers)/([A-Za-z0-9_]+)", arg)
+    if m:
+        return m.group(1)
+    return arg.strip() if re.fullmatch(r"[A-Za-z0-9_]{3,64}", arg.strip()) else ""
+
+
+def emoji_status_text() -> str:
+    used = bot_emojis()
+    have = [e for e in used if e in PE.map]
+    missing = [e for e in used if e not in PE.map]
+    owner = "yes ✅" if PE.owner_premium else ("no ❌" if PE.owner_premium is False else "unknown ❔")
+    state = "ON ✅ (premium emoji are sent)" if PE.active else "OFF ❌ (normal emoji are sent)"
+    if PE.tripped:
+        state += " – switched off after Telegram errors"
+    elif not PE.map:
+        state += " – no custom emoji ids saved yet"
+    text = (
+        "✨ <b>Premium Emoji</b>\n"
+        + LINE
+        + "\n"
+        + quote(
+            f"⚙️ <b>Mode</b> : <b>{PE.mode}</b>\n"
+            f"👑 <b>Owner has Premium</b> : {owner}\n"
+            f"🔌 <b>Now</b> : {state}\n"
+            f"🗂 <b>Saved custom emoji</b> : <b>{len(PE.map)}</b>\n"
+            f"🎯 <b>Used by this bot</b> : <b>{len(have)}</b> of <b>{len(used)}</b> are premium"
+        )
+    )
+    if missing and PE.map:
+        text += "\n❔ <b>Still normal (not in your packs)</b>\n" + quote(" ".join(missing[:60]), expandable=len(missing) > 20)
+    text += (
+        "\n\n💡 <b>How to set</b>\n"
+        + quote(
+            "<code>/emoji pack https://t.me/addemoji/PackName</code> - take every emoji of that pack "
+            "(send it again with more packs to fill the missing ones)\n"
+            "<code>/emoji set</code> - send or reply to a message that contains premium emoji\n"
+            "<code>/emoji mode auto|on|off</code> - auto = only while the owner has Premium\n"
+            "<code>/emoji clear</code> - forget all saved ids",
+            expandable=True,
+        )
+    )
+    return text
+
+
+@app.on_message(filters.command("emoji") & admin_place & owner_filter)
+@safe
+async def emoji_cmd(client: Client, m: Message):
+    args = m.command[1:]
+    sub = args[0].lower() if args else ""
+
+    if sub == "pack":
+        names = [pack_name(a) for a in args[1:]]
+        names = [n for n in names if n]
+        if not names:
+            return await m.reply(
+                "Send a pack link: <code>/emoji pack https://t.me/addemoji/PackName</code>", quote=True
+            )
+        report, added = [], 0
+        for name in names[:5]:
+            try:
+                title, found = await fetch_emoji_pack(name)
+            except Exception as e:
+                report.append(f"❌ <code>{esc(name)}</code> : {esc(type(e).__name__)}")
+                continue
+            new = {k: v for k, v in found.items() if k not in PE.map and not k.isascii()}
+            PE.map.update(new)
+            added += len(new)
+            usable = sum(1 for k in new if k in bot_emojis())
+            report.append(f"✅ <b>{esc(title)}</b> : {len(found)} emoji, <b>{len(new)}</b> new, {usable} used by the bot")
+        await pe_save()
+        await m.reply(
+            "📦 <b>Emoji Pack Saved</b>\n" + LINE + "\n" + quote("\n".join(report)) + "\n\n" + emoji_status_text(),
+            quote=True,
+        )
+
+    elif sub == "set":
+        found = custom_emojis_of(m)
+        if m.reply_to_message:
+            found.update(custom_emojis_of(m.reply_to_message))
+        if not found:
+            return await m.reply(
+                "Send <code>/emoji set</code> together with premium emoji, or reply to a message that has premium emoji.",
+                quote=True,
+            )
+        PE.map.update(found)
+        await pe_save()
+        await m.reply(f"✅ <b>{len(found)}</b> premium emoji saved: {' '.join(found)}\n\n" + emoji_status_text(), quote=True)
+
+    elif sub == "mode":
+        mode = args[1].lower() if len(args) > 1 else ""
+        if mode not in ("auto", "on", "off"):
+            return await m.reply("Usage: <code>/emoji mode auto</code> | <code>on</code> | <code>off</code>", quote=True)
+        PE.mode = mode
+        PE.tripped = False
+        PE.failures = 0
+        await store.set_meta("pemoji_mode", mode)
+        await pe_refresh()
+        await m.reply(emoji_status_text(), quote=True)
+
+    elif sub == "clear":
+        PE.map.clear()
+        await pe_save()
+        await m.reply("🧹 All saved premium emoji ids were removed. Normal emoji are sent now.", quote=True)
+
+    else:
+        await pe_refresh()
+        await m.reply(emoji_status_text(), quote=True)
+
+
+# ----------------------------------------------------------------------------
 # INDEXING (file name + file_id are saved in the database)
 # ----------------------------------------------------------------------------
 def search_text(title: str, caption: str) -> str:
@@ -1395,7 +1790,7 @@ _scan_lock = asyncio.Lock()
 
 async def get_last_message_id() -> int:
     try:
-        tmp = await app.send_message(DB_CHANNEL, "🔄 indexing...", disable_notification=True)
+        tmp = await app.send_message(DB_CHANNEL, "indexing...", disable_notification=True)
         last_id = tmp.id
         try:
             await tmp.delete()
@@ -3676,7 +4071,7 @@ def not_found_text(query: str, lang: str = "en", info: dict = None) -> str:
             "addadmin", "deladmin", "admins", "setstart", "delstart", "del", "dbset", "sent", "language", "search", "s", "movie", "diag", "addgroup", "delgroup", "groups", "logs", "ban", "unban", "banned", "ping",
             "info", "trending", "popular", "bollywood", "hollywood", "south", "otherwood", "hindiseries",
             "englishseries", "newreleases", "request", "requests", "myplan", "addpremium", "delpremium", "premiums",
-            "latest", "random", "watchlist", "history", "myrequests", "topsearch",
+            "latest", "random", "watchlist", "history", "myrequests", "topsearch", "emoji",
         ]
     )
 )
@@ -4155,6 +4550,7 @@ async def set_menu_commands():
         BotCommand("deladmin", "Remove an admin"),
         BotCommand("del", "Delete a file from the database"),
         BotCommand("dbset", "Set the database channel"),
+        BotCommand("emoji", "Premium emoji settings"),
     ]
     try:
         await app.set_bot_commands(user_cmds)
@@ -4176,6 +4572,7 @@ async def main():
     await load_admins()
     await load_premium()
     await load_latest()
+    await pe_load()
     BANNED.update(int(x) for x in (await store.get_meta("banned", "")).split() if x.lstrip("-").isdigit())
     saved_db = await store.get_meta("db_channel", "")
     if saved_db.lstrip("-").isdigit():
@@ -4201,6 +4598,8 @@ async def main():
                 pass
             await asyncio.sleep(wait)
     BOT_USERNAME = (await app.get_me()).username or ""
+    await pe_refresh()
+    spawn(pe_loop())
     await resolve_groups()
     _log_queue = asyncio.Queue(maxsize=2000)
     worker = asyncio.create_task(_log_worker())
@@ -4220,6 +4619,10 @@ async def main():
     )
     log.info("Auto-delete: %s", f"{AUTO_DELETE_SECONDS}s" if AUTO_DELETE_SECONDS > 0 else "off")
     log.info("NEW VERSION LOADED: premium UI (emoji + quote blocks), creator %s", CREATOR_NAME)
+    log.info(
+        "Premium emoji: mode %s | %s emoji ids saved | owner has Premium: %s | active: %s",
+        PE.mode, len(PE.map), PE.owner_premium, PE.active,
+    )
     await set_menu_commands()
     asyncio.create_task(trendlists.warm())  # load the trending lists in the background
     if AUTO_INDEX_ON_START:
