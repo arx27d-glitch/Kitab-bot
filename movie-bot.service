@@ -1,0 +1,20 @@
+# VPS bina Docker ke:  sudo cp deploy/movie-bot.service /etc/systemd/system/
+# Fir User / paths apne hisab se badlo, phir:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now movie-bot
+#   journalctl -u movie-bot -f      (logs)
+[Unit]
+Description=MOVIE HUB Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Kitab-bot
+EnvironmentFile=/home/ubuntu/Kitab-bot/.env
+Environment=SESSION_DIR=/home/ubuntu/Kitab-bot/data
+ExecStart=/home/ubuntu/Kitab-bot/venv/bin/python start.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

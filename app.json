@@ -1,0 +1,31 @@
+{
+  "name": "MOVIE HUB Bot",
+  "description": "Telegram movie/file search bot",
+  "stack": "heroku-24",
+  "formation": { "worker": { "quantity": 1, "size": "basic" } },
+  "env": {
+    "API_ID": { "description": "my.telegram.org se" },
+    "API_HASH": { "description": "my.telegram.org se" },
+    "BOT_TOKEN": { "description": "@BotFather se" },
+    "DB_CHANNEL": { "description": "Files wale private channel ki id (-100...)" },
+    "MONGO_URI": { "description": "MongoDB Atlas link (zaruri, Heroku ka disk restart par mit jata hai)" },
+    "MONGO_DB_NAME": { "value": "bookbot" },
+    "ADMINS": { "description": "Admin user ids, space se alag" },
+    "SOURCE_GROUPS": { "required": false },
+    "LOG_GROUP": { "required": false },
+    "AUTO_REPLY_GROUP": { "required": false },
+    "CHANNEL_1": { "required": false },
+    "CHANNEL_1_LINK": { "required": false },
+    "CHANNEL_2": { "required": false },
+    "CHANNEL_2_LINK": { "required": false },
+    "CHANNEL_3": { "required": false },
+    "CHANNEL_3_LINK": { "required": false },
+    "CHANNEL_4": { "required": false },
+    "CHANNEL_4_LINK": { "required": false },
+    "OWNER_USERNAME": { "required": false },
+    "SUPPORT_USERNAME": { "required": false },
+    "UPDATES_CHANNEL": { "required": false },
+    "AUTO_DELETE_SECONDS": { "value": "300" },
+    "REQUEST_VERIFY": { "value": "true" }
+  }
+}

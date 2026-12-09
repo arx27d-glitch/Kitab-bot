@@ -1,0 +1,40 @@
+# Render: Dashboard -> New -> Blueprint -> apni repo chuno. Variables ki values dashboard me bharo.
+# FREE plan = web service (bot ke saath chhota health server chalta hai, webserver.py).
+# Free service 15 min baad so jati hai: RENDER_EXTERNAL_URL par bot khud ping karta hai,
+# aur chaho to UptimeRobot se https://<naam>.onrender.com/health bhi ping karwao.
+# Paid plan me "type: worker" use karo (neeche comment me).
+services:
+  - type: web
+    name: movie-hub-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - { key: API_ID, sync: false }
+      - { key: API_HASH, sync: false }
+      - { key: BOT_TOKEN, sync: false }
+      - { key: DB_CHANNEL, sync: false }
+      - { key: MONGO_URI, sync: false }
+      - { key: MONGO_DB_NAME, value: bookbot }
+      - { key: ADMINS, sync: false }
+      - { key: SOURCE_GROUPS, sync: false }
+      - { key: LOG_GROUP, sync: false }
+      - { key: AUTO_REPLY_GROUP, sync: false }
+      - { key: CHANNEL_1, sync: false }
+      - { key: CHANNEL_1_LINK, sync: false }
+      - { key: CHANNEL_2, sync: false }
+      - { key: CHANNEL_2_LINK, sync: false }
+      - { key: CHANNEL_3, sync: false }
+      - { key: CHANNEL_3_LINK, sync: false }
+      - { key: CHANNEL_4, sync: false }
+      - { key: CHANNEL_4_LINK, sync: false }
+      - { key: OWNER_USERNAME, sync: false }
+      - { key: SUPPORT_USERNAME, sync: false }
+      - { key: UPDATES_CHANNEL, sync: false }
+      - { key: AUTO_DELETE_SECONDS, value: "300" }
+# Paid worker (no web server needed):
+#  - type: worker
+#    name: movie-hub-bot
+#    runtime: docker
+#    plan: starter

@@ -1,0 +1,12 @@
+# VPS: cp .env.example .env  (values bharo)  ->  docker compose up -d --build
+services:
+  bot:
+    build: .
+    container_name: movie-hub-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SESSION_DIR: /data      # login session restart ke baad bhi bacha rehta hai
+      DB_PATH: /data/files.db # sirf tab kaam aata hai jab MONGO_URI khali ho
+    volumes:
+      - ./data:/data
