@@ -154,13 +154,34 @@ async def close():
     _session = None
 
 
-async def _get_json(url, params=None, timeout: float = 6.0):
-    async with _sess().get(url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)) as r:
-        if r.status == 404:  # "nothing found" is an answer, not an error
-            return None
-        if r.status != 200:
-            raise RuntimeError(f"HTTP {r.status}")
-        return await r.json(content_type=None)
+async def _get_json(url, params=None, timeout: float = 6.0, headers=None, retries: int = 0):
+    """GET a json url. retries > 0 = try again (short wait) after 403 / 429 / 5xx / network errors:
+    cloud hosts such as Heroku share IP ranges, so a temporary block is common there.
+    The error text names the host, so the logs show WHICH site refused the bot."""
+    last = None
+    for attempt in range(retries + 1):
+        again = False
+        wait = 1.5 * (attempt + 1)
+        try:
+            async with _sess().get(
+                url, params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)
+            ) as r:
+                if r.status == 404:  # "nothing found" is an answer, not an error
+                    return None
+                if r.status == 200:
+                    return await r.json(content_type=None)
+                last = RuntimeError(f"HTTP {r.status} from {r.host}")
+                again = r.status in (403, 429, 500, 502, 503, 504)
+                retry_after = (r.headers.get("Retry-After") or "").strip()
+                if retry_after.isdigit():
+                    wait = min(int(retry_after), 10)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            last = e
+            again = True
+        if not again or attempt >= retries:
+            break
+        await asyncio.sleep(wait)
+    raise last
 
 
 def _is_down(name: str) -> bool:

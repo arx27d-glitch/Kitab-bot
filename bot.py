@@ -4351,15 +4351,36 @@ def ty_wiki_films(html_text: str, year: int, lang: str, group: str) -> list:
 
 
 # ---------------------------------------------------------------- loaders
+def _wiki_headers() -> dict:
+    """Wikipedia (Wikimedia) blocks requests that look like a browser/script from a cloud IP (Heroku = AWS),
+    and asks every bot to send a descriptive User-Agent with a contact. Railway's IPs were not blocked, Heroku's are."""
+    contact = env("WIKI_CONTACT") or (f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/telegram")
+    return {
+        "User-Agent": f"MovieHubBot/2.5 ({contact}; Telegram movie bot) python-aiohttp",
+        "Accept": "application/json",
+        "Api-User-Agent": f"MovieHubBot/2.5 ({contact})",
+    }
+
+
 async def ty_load_wiki(lang_name: str, year: int) -> list:
-    data = await moviedb._get_json(
-        "https://en.wikipedia.org/w/api.php",
-        params={
-            "action": "parse", "page": f"List_of_{lang_name}_films_of_{year}", "prop": "text",
-            "format": "json", "formatversion": "2", "redirects": "1",
-        },
-        timeout=30,
-    )
+    params = {
+        "action": "parse", "page": f"List_of_{lang_name}_films_of_{year}", "prop": "text",
+        "format": "json", "formatversion": "2", "redirects": "1",
+    }
+    data, last_err = None, None
+    # the main site first, then the mobile host (a different cache / rate limit) if the first one refuses
+    for host in ("en.wikipedia.org", "en.m.wikipedia.org"):
+        try:
+            data = await moviedb._get_json(
+                f"https://{host}/w/api.php", params=params, timeout=30, headers=_wiki_headers(), retries=2
+            )
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            log.warning("Trending: Wikipedia %s failed for %s %s (%s: %s)", host, lang_name, year, type(e).__name__, e)
+    if last_err is not None:
+        raise last_err  # not cached as 'empty': the next tap tries again
     html_text = ((data or {}).get("parse") or {}).get("text") or ""
     if not html_text:
         return []

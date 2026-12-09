@@ -293,7 +293,7 @@ async def _page(kind: str, catalog: str, skip: int, genre: str = ""):
     if skip:
         parts.append(f"skip={skip}")
     path = f"{CINEMETA}/catalog/{kind}/{catalog}" + ("/" + "&".join(parts) if parts else "") + ".json"
-    data = await _get_json(URL(path, encoded=True), timeout=10)
+    data = await _get_json(URL(path, encoded=True), timeout=12, retries=2)
     return [m for m in ((data or {}).get("metas") or []) if isinstance(m, dict)]
 
 
