@@ -1112,7 +1112,8 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
                 "/deladmin - remove an admin\n"
                 "/del - delete a file from the database (<code>/del name</code> or <code>/del id</code>)\n"
                 "/dbset - set the database channel (<code>/dbset -100...</code>)\n"
-                "/emoji - premium emoji (<code>/emoji pack link</code>, <code>/emoji mode auto|on|off</code>)",
+                "/emoji - premium emoji (<code>/emoji pack link</code>, <code>/emoji mode auto|on|off</code>)\n"
+                "/aremojis - make ONE emoji pack of all the premium emoji this bot uses (+ backup file)",
                 expandable=True,
             )
         )
@@ -1671,11 +1672,17 @@ async def fetch_emoji_pack(short_name: str):
             stickerset=raw.types.InputStickerSetShortName(short_name=short_name), hash=0
         )
     )
-    found = {}
+    found, present = {}, set()
     for doc in getattr(result, "documents", None) or []:
+        present.add(str(doc.id))
         for attr in doc.attributes:
             if isinstance(attr, raw.types.DocumentAttributeCustomEmoji) and attr.alt:
                 found.setdefault(_bare(attr.alt), str(doc.id))
+    for pack in getattr(result, "packs", None) or []:  # emoji -> custom emoji (a custom emoji can have several)
+        key = _bare(getattr(pack, "emoticon", "") or "")
+        for doc_id in getattr(pack, "documents", None) or []:
+            if key and str(doc_id) in present:
+                found.setdefault(key, str(doc_id))
     title = getattr(getattr(result, "set", None), "title", None) or short_name
     return title, found
 
@@ -1693,7 +1700,8 @@ async def pe_autoload(force: bool = False):
         return []
     used = set(bot_emojis())
     report, loaded = [], False
-    for name in DEFAULT_EMOJI_PACKS:
+    own = [n for n in (pack_name(x) for x in re.split(r"[,\s]+", env("PREMIUM_EMOJI_PACKS", "")) if x) if n]
+    for name in own + [n for n in DEFAULT_EMOJI_PACKS if n not in own]:
         try:
             title, found = await fetch_emoji_pack(name)
         except Exception as e:
@@ -1701,7 +1709,8 @@ async def pe_autoload(force: bool = False):
             report.append(f"❌ <code>{esc(name)}</code> : {esc(type(e).__name__)}")
             continue
         loaded = True
-        new = {k: v for k, v in found.items() if k in used and k not in PE.map and not k.isascii()}
+        mine = name in own  # the owner's own pack replaces the ids that are already there
+        new = {k: v for k, v in found.items() if k in used and (mine or k not in PE.map) and not k.isascii()}
         PE.map.update(new)
         report.append(f"✅ <b>{esc(title)}</b> : {len(found)} emoji, <b>{len(new)}</b> new for this bot")
     if loaded:
@@ -1751,6 +1760,8 @@ def emoji_status_text() -> str:
             "= take every emoji of the pack, not only the bot's)\n"
             "<code>/emoji set</code> - send or reply to a message that contains premium emoji\n"
             "<code>/emoji mode auto|on|off</code> - auto = premium emoji unless the owner has no Premium\n"
+            "<code>/aremojis</code> - ONE pack with every premium emoji this bot uses + a backup file\n"
+            "<code>/emoji import</code> - reply to that backup file (use it in a new bot)\n"
             "<code>/emoji clear</code> - back to the built-in emoji",
             expandable=True,
         )
@@ -1858,6 +1869,9 @@ async def emoji_cmd(client: Client, m: Message):
         await pe_refresh()
         await m.reply(emoji_status_text(), quote=True)
 
+    elif sub == "import":
+        await emoji_import(client, m)
+
     elif sub == "clear":
         PE.map = dict(BUILTIN_PREMIUM_EMOJI)
         await pe_save()
@@ -1867,6 +1881,177 @@ async def emoji_cmd(client: Client, m: Message):
     else:
         await pe_refresh()
         await m.reply(emoji_status_text(), quote=True)
+
+
+# ----------------------------------------------------------------------------
+# /aremojis (owner only): ONE emoji pack with every premium emoji that this bot uses
+#
+#   * makes a real Telegram emoji pack (t.me/addemoji/...) owned by the owner, with only the emoji that the bot
+#     uses (not the whole packs they come from). In a new bot: /emoji pack <that link>
+#     or set PREMIUM_EMOJI_PACKS=<that link> in the variables, the new bot loads it by itself at the first start.
+#   * Telegram can refuse to copy emoji into a new pack. So the same command also sends
+#       - a JSON backup file  -> in the new bot: reply to the file with /emoji import
+#       - one message that contains all the premium emoji -> forward it to the new bot, reply /emoji set
+# ----------------------------------------------------------------------------
+_emoji_forms_cache = None
+
+
+def emoji_forms() -> dict:
+    """{emoji without FE0F: the way it is written in this file (with FE0F when it needs one)}."""
+    global _emoji_forms_cache
+    if _emoji_forms_cache is None:
+        try:
+            with open(__file__, encoding="utf-8") as f:
+                source = f.read()
+        except Exception:
+            source = ""
+        forms = {}
+        for m in _EMOJI_SCAN.finditer(source):
+            key = _bare(m.group(0))
+            if key and key[0] not in _NOT_EMOJI:
+                forms[key] = max(forms.get(key, ""), m.group(0), key=len)
+        _emoji_forms_cache = forms
+    return _emoji_forms_cache
+
+
+def used_emoji_map() -> dict:
+    """{emoji: custom emoji id} of every emoji that this bot uses AND that has a premium id."""
+    return {e: PE.map[e] for e in bot_emojis() if e in PE.map}
+
+
+def emoji_backup_json(mapping: dict, links: list) -> str:
+    forms = emoji_forms()
+    data = {
+        "bot": f"@{BOT_USERNAME}" if BOT_USERNAME else BOT_NAME,
+        "created": now_ist(),
+        "packs": links,
+        "emojis": {forms.get(k, k): v for k, v in mapping.items()},
+    }
+    return json.dumps(data, ensure_ascii=False, indent=1)
+
+
+async def create_emoji_packs(owner_id: int, mapping: dict):
+    """Makes the emoji pack(s) for the owner. Returns ([links], error text or '')."""
+    if not BOT_USERNAME:
+        return [], "the bot username is not known yet"
+    forms = emoji_forms()
+    by_id = {}
+    for emoji, cid in mapping.items():  # one sticker per custom emoji, with every emoji that uses it
+        by_id.setdefault(cid, []).append(forms.get(emoji, emoji))
+    ids = list(by_id)
+    try:
+        documents = {}
+        for i in range(0, len(ids), 100):
+            batch = await app.invoke(
+                raw.functions.messages.GetCustomEmojiDocuments(document_id=[int(x) for x in ids[i:i + 100]])
+            )
+            for doc in batch:
+                documents[str(doc.id)] = doc
+        items = []
+        for cid in ids:
+            doc = documents.get(cid)
+            if doc is None:
+                continue
+            items.append(
+                raw.types.InputStickerSetItem(
+                    document=raw.types.InputDocument(
+                        id=doc.id, access_hash=doc.access_hash, file_reference=doc.file_reference
+                    ),
+                    emoji="".join(by_id[cid])[:20],
+                )
+            )
+        if not items:
+            return [], "Telegram did not return the custom emoji (the ids are old?)"
+        peer = await app.resolve_peer(owner_id)
+        owner = raw.types.InputUser(user_id=peer.user_id, access_hash=peer.access_hash)
+        links, stamp = [], int(time.time())
+        for n, start in enumerate(range(0, len(items), 120), 1):
+            short = f"aremojis_{stamp}_{n}_by_{BOT_USERNAME}"
+            title = (f"{BOT_NAME} Emojis" + (f" {n}" if len(items) > 120 else ""))[:64]
+            await app.invoke(
+                raw.functions.stickers.CreateStickerSet(
+                    user_id=owner, title=title, short_name=short, stickers=items[start:start + 120], emojis=True
+                )
+            )
+            links.append(f"https://t.me/addemoji/{short}")
+        return links, ""
+    except Exception as e:
+        log.warning("Could not create the emoji pack (%s: %s)", type(e).__name__, e)
+        return [], f"{type(e).__name__}: {str(e)[:160]}"
+
+
+@app.on_message(filters.command(["aremojis", "emojipack"]) & admin_place & owner_filter)
+@safe
+async def aremojis_cmd(client: Client, m: Message):
+    wait = await m.reply("⏳ <b>Making your emoji pack...</b>", quote=True)
+    mapping = used_emoji_map()
+    used = bot_emojis()
+    if not mapping:
+        return await wait.edit_text(
+            "❔ <b>No premium emoji ids saved yet.</b>\nUse <code>/emoji reload</code> first, then <code>/aremojis</code>."
+        )
+    owner_id = m.from_user.id
+    links, error = await create_emoji_packs(owner_id, mapping)
+
+    backup = emoji_backup_json(mapping, links)
+    name = f"premium_emojis_{BOT_USERNAME or 'bot'}.json"
+    await send_text_file(
+        client, m.chat.id, backup, name,
+        f"💾 Backup of {len(mapping)} premium emoji. In a new bot: reply to this file with /emoji import",
+    )
+    forms = emoji_forms()
+    await client.send_message(m.chat.id, " ".join(forms.get(e, e) for e in mapping), link_preview_options=NO_PREVIEW)
+
+    missing = [e for e in used if e not in PE.map]
+    lines = [
+        f"🎯 <b>Emoji used by this bot</b> : <b>{len(used)}</b>",
+        f"✨ <b>With a premium id (in the pack)</b> : <b>{len(mapping)}</b>",
+        f"❔ <b>Normal emoji only (not in the pack)</b> : <b>{len(missing)}</b>",
+    ]
+    text = "📦 <b>Emoji Pack</b>\n" + LINE + "\n" + quote("\n".join(lines))
+    if links:
+        text += "\n✅ <b>Your pack</b>\n" + quote("\n".join(links)) + (
+            "\n💡 <b>In a new bot</b>\n"
+            + quote(
+                "<code>/emoji pack " + links[0] + "</code>\n"
+                "or put <code>PREMIUM_EMOJI_PACKS=" + links[0] + "</code> in the variables before the first start."
+            )
+        )
+    else:
+        text += (
+            "\n⚠️ <b>Telegram did not make the pack</b>\n"
+            + quote(esc(error or "unknown error"))
+            + "\n💡 <b>Use the backup instead</b>\n"
+            + quote(
+                "New bot: reply to the JSON file with <code>/emoji import</code>, or forward the emoji message "
+                "and reply to it with <code>/emoji set</code>."
+            )
+        )
+    await wait.edit_text(text, link_preview_options=NO_PREVIEW)
+
+
+async def emoji_import(client: Client, m: Message):
+    """/emoji import (reply to the JSON file of /aremojis)"""
+    src = m.reply_to_message
+    doc = getattr(src, "document", None) if src else None
+    if not doc or not (doc.file_name or "").lower().endswith(".json"):
+        return await m.reply(
+            "Reply to the <code>premium_emojis_....json</code> file with <code>/emoji import</code>", quote=True
+        )
+    data = await client.download_media(src, in_memory=True)
+    try:
+        payload = json.loads(bytes(data.getvalue()).decode("utf-8"))
+        emojis = payload["emojis"] if isinstance(payload, dict) and "emojis" in payload else payload
+        found = {
+            _bare(str(k)): str(v) for k, v in emojis.items() if str(v).isdigit() and not _bare(str(k)).isascii()
+        }
+    except Exception as e:
+        return await m.reply(f"❌ This is not a premium emoji backup file ({esc(type(e).__name__)}).", quote=True)
+    if not found:
+        return await m.reply("❌ No premium emoji found in this file.", quote=True)
+    PE.map.update(found)
+    await pe_save()
+    await m.reply(f"✅ <b>{len(found)}</b> premium emoji imported.\n\n" + emoji_status_text(), quote=True)
 
 
 # ----------------------------------------------------------------------------
@@ -4351,36 +4536,15 @@ def ty_wiki_films(html_text: str, year: int, lang: str, group: str) -> list:
 
 
 # ---------------------------------------------------------------- loaders
-def _wiki_headers() -> dict:
-    """Wikipedia (Wikimedia) blocks requests that look like a browser/script from a cloud IP (Heroku = AWS),
-    and asks every bot to send a descriptive User-Agent with a contact. Railway's IPs were not blocked, Heroku's are."""
-    contact = env("WIKI_CONTACT") or (f"https://t.me/{OWNER_USERNAME}" if OWNER_USERNAME else "https://t.me/telegram")
-    return {
-        "User-Agent": f"MovieHubBot/2.5 ({contact}; Telegram movie bot) python-aiohttp",
-        "Accept": "application/json",
-        "Api-User-Agent": f"MovieHubBot/2.5 ({contact})",
-    }
-
-
 async def ty_load_wiki(lang_name: str, year: int) -> list:
-    params = {
-        "action": "parse", "page": f"List_of_{lang_name}_films_of_{year}", "prop": "text",
-        "format": "json", "formatversion": "2", "redirects": "1",
-    }
-    data, last_err = None, None
-    # the main site first, then the mobile host (a different cache / rate limit) if the first one refuses
-    for host in ("en.wikipedia.org", "en.m.wikipedia.org"):
-        try:
-            data = await moviedb._get_json(
-                f"https://{host}/w/api.php", params=params, timeout=30, headers=_wiki_headers(), retries=2
-            )
-            last_err = None
-            break
-        except Exception as e:
-            last_err = e
-            log.warning("Trending: Wikipedia %s failed for %s %s (%s: %s)", host, lang_name, year, type(e).__name__, e)
-    if last_err is not None:
-        raise last_err  # not cached as 'empty': the next tap tries again
+    data = await moviedb._get_json(
+        "https://en.wikipedia.org/w/api.php",
+        params={
+            "action": "parse", "page": f"List_of_{lang_name}_films_of_{year}", "prop": "text",
+            "format": "json", "formatversion": "2", "redirects": "1",
+        },
+        timeout=30,
+    )
     html_text = ((data or {}).get("parse") or {}).get("text") or ""
     if not html_text:
         return []
@@ -5343,6 +5507,7 @@ def not_found_text(query: str, lang: str = "en", info: dict = None, suggestions=
             "englishseries", "newreleases", "request", "requests", "myplan", "addpremium", "delpremium", "premiums",
             "latest", "random", "watchlist", "history", "myrequests", "topsearch", "emoji",
             "new", "dubbed", "newbollywood", "newsouth", "newindian", "newhollywood", "newseries", "trendmissing",
+            "aremojis", "emojipack",
         ]
     )
 )
@@ -5838,6 +6003,7 @@ async def set_menu_commands():
         BotCommand("del", "Delete a file from the database"),
         BotCommand("dbset", "Set the database channel"),
         BotCommand("emoji", "Premium emoji settings"),
+        BotCommand("aremojis", "One pack of all premium emoji of this bot"),
     ]
     try:
         await app.set_bot_commands(user_cmds)
