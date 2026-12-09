@@ -43,7 +43,7 @@ import i18n_extra  # noqa: F401  (adds the texts of the new features to i18n)
 import moviedb
 import trendlists  # 3:4 posters + trending sections
 from quality import LANG_NAMES, LANG_ORDER, ORDER as QUALITY_ORDER, file_meta
-from translit import phonetic_rank, to_latin
+from translit import phon, phonetic_rank, to_latin
 from storage import MongoStore, MultiMongoStore, SqliteStore
 
 load_dotenv()
@@ -157,6 +157,10 @@ INFO_TIMEOUT = float(env("INFO_TIMEOUT", "3.5") or 3.5)  # seconds a search wait
 EXACT_FIRST = env_bool("EXACT_FIRST", "true")
 # true = when nothing matches, also show files that contain only ONE of the typed words (looser, "related" results)
 FUZZY_SEARCH = env_bool("FUZZY_SEARCH", "false")
+# true = only the files whose NAME is the typed name (Pathaan -> only Pathaan). false = the old loose search
+STRICT_SEARCH = env_bool("STRICT_SEARCH", "true")
+# true = when nothing has the typed name, show up to 3 "Did you mean" buttons
+SUGGESTIONS = env_bool("DID_YOU_MEAN", "true")
 
 # ---- Movie requests: how many pending requests one user may have
 REQUEST_LIMIT = int(env("REQUEST_LIMIT", "10") or 10)
@@ -331,13 +335,36 @@ def tagged(title: str) -> str:
     return f"{title} {FILE_TAG}"
 
 
-def button_name(title: str, limit: int = 40) -> str:
-    """Name for a button: shortened in the middle of the name, the tag always stays visible at the end."""
+def split_ext(title: str):
+    """'Pathaan.2023.mkv' -> ('Pathaan.2023', 'mkv')"""
     title = title or ""
-    if not FILE_TAG:
-        return title[:limit]
     base, dot, ext = title.rpartition(".")
-    name = base if (dot and base and 1 <= len(ext) <= 5 and ext.isalnum()) else title
+    if dot and base and 1 <= len(ext) <= 5 and ext.isalnum():
+        return base, ext
+    return title, ""
+
+
+def pretty_name(title: str) -> str:
+    """'Pathaan.2023.1080p.WEB-DL.Hindi.mkv' -> 'Pathaan 2023 1080p WEB-DL Hindi' (readable, no extension)."""
+    base, _ = split_ext(title)
+    base = re.sub(r"(?<!\d)(\d)\.(\d)(?!\d)|\.|_+", lambda m: m.group(0) if m.group(1) else " ", base)  # DDP5.1 stays
+    return re.sub(r"\s+", " ", base).strip()
+
+
+def caption_name(title: str) -> str:
+    """Name shown in the caption of a sent file: readable, tag before the extension word."""
+    _, ext = split_ext(title)
+    name = pretty_name(title)
+    if FILE_TAG and FILE_TAG.lower() not in name.lower():
+        name += f" {FILE_TAG}"
+    return name + (f" {ext.lower()}" if ext else "")
+
+
+def button_name(title: str, limit: int = 40) -> str:
+    """Name for a button: readable, shortened in the middle of the name, the tag always stays visible at the end."""
+    name = pretty_name(title)
+    if not FILE_TAG:
+        return name[:limit]
     name = name.replace(FILE_TAG, "").strip()
     room = max(limit - len(FILE_TAG) - 1, 8)
     if len(name) > room:
@@ -2818,7 +2845,7 @@ async def diag_cmd(client: Client, m: Message):
     add(bool(BOT_USERNAME), f"Bot username: @{BOT_USERNAME or '?'} (group buttons need it)")
     add(None, f"Groups: commands work where the bot is admin • plain text search in groups: "
               f"{'ON' if GROUP_TEXT_SEARCH else 'OFF'} • language on every /start: {'ON' if ASK_LANGUAGE_ON_START else 'OFF'}")
-    add(None, f"Search: exact name first {'ON' if EXACT_FIRST else 'OFF'} • related results {'ON' if FUZZY_SEARCH else 'OFF'} "
+    add(None, f"Search: strict name {'ON' if STRICT_SEARCH else 'OFF'} • did you mean {'ON' if SUGGESTIONS else 'OFF'} • exact name first {'ON' if EXACT_FIRST else 'OFF'} • related results {'ON' if FUZZY_SEARCH else 'OFF'} "
               f"• posters {'ON' if POSTER_ON_SEARCH else 'OFF'}")
     add(None, f"Premium: {sum(1 for u in PREMIUM.values() if u > time.time())} user(s) • free daily limit: "
               f"{FREE_DAILY_LIMIT or 'none'}")
@@ -4945,8 +4972,8 @@ def exact_filter(query: str, results: list) -> list:
     return exact or results
 
 
-async def run_search(query: str):
-    """(results, fuzzy). Understands other scripts (Hindi, Tamil...) and different spellings."""
+async def run_search_loose(query: str):
+    """(results, fuzzy). The old loose search. Understands other scripts (Hindi, Tamil...) and different spellings."""
     words = norm(query).split()
     results = await store.find(words)
     if results:
@@ -4972,6 +4999,181 @@ async def run_search(query: str):
         if results:
             return results, True
     return [], False
+
+
+# ----------------------------------------------------------------------------
+# STRICT NAME SEARCH: the bot sends only the files whose NAME is the typed name
+#   Pathaan     -> only Pathaan (not Pathaan 2, not a file that merely has the word in its caption)
+#   Money Heist -> only Money Heist (not Money Heist Korea), its seasons/parts are fine
+#   Pathan / पठान / Pathaan are one name (same sound), Woh and Vo are two names (different sound)
+# When nothing has this name the user gets a hint (English + Hindi), a Google button and up to 3
+# "Did you mean" buttons that he can tap to get exactly that name. STRICT_SEARCH=false = the old, loose search.
+# ----------------------------------------------------------------------------
+_SERIES_WORDS = {"part", "vol", "volume", "season", "seasons", "complete", "collection", "series", "episodes", "episode"}
+_TAIL_WORDS = {"movie", "film", "full", "hd"}  # a last word that is not part of the name ('Pathaan Movie')
+_NAME_NOISE = re.compile(r"\b(?:full\s+movie|hindi\s+dubbed|dubbed|download|watch\s+online)\b")
+
+NAME_HINT_EN = "Search the correct movie name on Google, then send that exact name here in English, Hindi or any other language."
+NAME_HINT_HI = "पहले Google पर फ़िल्म का सही नाम खोजें, फिर वही नाम यहाँ English, Hindi या किसी भी दूसरी भाषा में भेजें।"
+NAME_ALERT = (
+    "❌ Not found! Search the exact movie name on Google, then send it here in English, Hindi or any language.\n\n"
+    "❌ नहीं मिली! Google पर सही नाम खोजकर यहाँ English, Hindi या किसी भी भाषा में भेजें।"
+)
+_sug_cache: dict = {}  # search token -> the "Did you mean" names
+
+
+def file_key(text: str) -> str:
+    """Comparable name of a file or of what the user typed:
+    'Pathaan.2023.1080p.WEB-DL.Hindi.mkv' -> 'pathaan', 'Money Heist Full Movie' -> 'money heist'."""
+    t = moviedb.clean_title(text or "")
+    if not t.isascii():
+        t = to_latin(t)
+    t = re.sub(r"[^a-z0-9]+", " ", t.lower())
+    t = _NAME_NOISE.sub(" ", t)
+    return " ".join(t.split())
+
+
+def _key_variants(key: str) -> set:
+    out = {key}
+    parts = key.split()
+    if len(parts) > 1 and parts[-1] in _TAIL_WORDS:
+        out.add(" ".join(parts[:-1]))
+    return out
+
+
+def _series_tail(tokens: list) -> bool:
+    """['part', '5'] / ['vol', '2', 'part', '1'] / ['complete'] = the rest of a series name, ['2'] is not."""
+    if not tokens:
+        return False
+    i = 0
+    while i < len(tokens):
+        if tokens[i] not in _SERIES_WORDS:
+            return False
+        i += 1
+        while i < len(tokens) and tokens[i].isdigit():
+            i += 1
+    return True
+
+
+def _phon_key(key: str) -> str:
+    return " ".join(p for p in (phon(w) for w in key.split()) if p)
+
+
+def same_name(query_key: str, file_name_key: str) -> int:
+    """0 = another name, 1 = the same name, 2 = the same name written differently (same sound)."""
+    if not query_key or not file_name_key:
+        return 0
+    qv, fv = _key_variants(query_key), _key_variants(file_name_key)
+    if qv & fv:
+        return 1
+    for q in qv:
+        if file_name_key.startswith(q + " ") and _series_tail(file_name_key[len(q) + 1:].split()):
+            return 1
+    if {_phon_key(x) for x in qv} & {_phon_key(x) for x in fv}:
+        return 2
+    return 0
+
+
+_QUERY_NOISE = {"full", "movie", "film", "hd", "download", "watch", "online", "dubbed"}  # words that are not part of a name
+
+
+def _word_sets(words: list) -> list:
+    """The typed words, and the same words without 'full movie / download ...' (people add those)."""
+    core = [w for w in words if w not in _QUERY_NOISE]
+    return [words] + ([core] if core and core != words else [])
+
+
+async def run_search(query: str):
+    """(results, fuzzy). STRICT_SEARCH: only files whose name is the typed name (fuzzy is always False).
+
+    Typed in Latin letters: the first step that finds files wins (the exact name, else the same name written
+    differently). Typed in another script (Hindi, Tamil ...): the files of every step are joined, because the
+    same film can be saved as 'Pathaan' or as 'पठान'."""
+    if not STRICT_SEARCH:
+        return await run_search_loose(query)
+    words = norm(query).split()
+    qkey = file_key(query)
+    if not qkey:
+        return [], False
+    other_script = not query.isascii()
+    found: dict = {}  # message id -> file (keeps the order: exact names first)
+
+    def take(rows, key, lowest=1, highest=1):
+        for r in rows:
+            if r[0] not in found and lowest <= same_name(key, file_key(r[1])) <= highest:
+                found[r[0]] = r
+
+    # 1) files that contain every typed word, and of those only the ones that are named like this
+    for ws in _word_sets(words):
+        take(await store.find(ws), qkey)
+    if found and not other_script:
+        return list(found.values()), False
+
+    # 2) typed in another script: the same words in Latin letters
+    latin = to_latin(query)
+    lwords = norm(latin).split() if latin != query else words
+    if lwords and lwords != words:
+        lkey = file_key(latin)
+        for ws in _word_sets(lwords):
+            take(await store.find(ws), lkey)
+        if found and not other_script:
+            return list(found.values()), False
+
+    # 3) the same name spelled differently (Pathan = Pathaan = पठान). Same sound only, nothing else.
+    if lwords and (other_script or not found):
+        prefixes = list({w[:3] for w in sorted(lwords, key=len, reverse=True) if len(w) >= 2})[:6]
+        candidates = await store.find_any(prefixes, limit=800) if prefixes else []
+        take(candidates, qkey, 1, 2)
+    return list(found.values()), False
+
+
+async def suggest_names(query: str, limit: int = 3) -> list:
+    """Names that look like the typed one (only used when nothing has this name)."""
+    if not SUGGESTIONS:
+        return []
+    words = norm(to_latin(query)).split() or norm(query).split()
+    prefixes = list({w[:3] for w in words if len(w) >= 2})[:6]
+    if not prefixes:
+        return []
+    try:
+        candidates = await store.find_any(prefixes, limit=600)
+        ranked = phonetic_rank(words, candidates)
+    except Exception as e:
+        log.info("Could not make name suggestions (%s)", e)
+        return []
+    names, seen = [], set()
+    for _, title, _ in ranked:
+        key = file_key(title)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        names.append((moviedb.clean_title(title) or title)[:60])
+        if len(names) >= limit:
+            break
+    return names
+
+
+def google_url(query: str) -> str:
+    return "https://www.google.com/search?q=" + urlquote(f"{query[:80]} movie", safe="")
+
+
+@app.on_callback_query(filters.regex(r"^nh$"))
+async def name_help_cb(_, cq: CallbackQuery):
+    """The 'Name help' button: a popup in English + Hindi."""
+    await cq.answer(NAME_ALERT[:200], show_alert=True)
+
+
+@app.on_callback_query(filters.regex(r"^sg\|\d\|"))
+@safe
+async def suggest_cb(client: Client, cq: CallbackQuery):
+    """A 'Did you mean' button: searches exactly that name."""
+    lang = await lang_of(cq.from_user)
+    _, i, token = cq.data.split("|", 2)
+    names = _sug_cache.get(token) or []
+    if int(i) >= len(names):
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    await cq.answer()
+    await search_from_callback(client, cq, names[int(i)])
 
 
 async def build_page(query: str, page: int, token: str, lang: str = "en", group_links: bool = False, info_task=None):
@@ -5095,16 +5297,18 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
     return text, InlineKeyboardMarkup(rows)
 
 
-def not_found_text(query: str, lang: str = "en", info: dict = None) -> str:
-    return (
+def not_found_text(query: str, lang: str = "en", info: dict = None, suggestions=()) -> str:
+    text = (
         f"😕 <b>{tr(lang, 'nf_title')}</b>\n"
         + LINE
         + "\n"
         + quote(f"🔎 <i>{esc(query[:60])}</i>" + (f"\n{info_line(info)}" if info else ""))
-        + f"\n💡 <b>{tr(lang, 'nf_try')}:</b>\n"
-        + quote(f"• {tr(lang, 'nf1')}\n• {tr(lang, 'nf2')}\n• {tr(lang, 'nf3')}")
-        + f"\n📝 {tr(lang, 'nf_req')}"
+        + "\n🔍 <b>Google</b>\n"
+        + quote(f"🇬🇧 {NAME_HINT_EN}\n🇮🇳 {NAME_HINT_HI}")
     )
+    if suggestions:
+        text += "\n💡 <b>Did you mean? • क्या आपका मतलब है?</b>"
+    return text + f"\n📝 {tr(lang, 'nf_req')}"
 
 
 @app.on_message(
@@ -5169,14 +5373,26 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
         if silent:
             return None
         rows = []
+        suggestions = await suggest_names(query)
+        if suggestions:
+            _sug_cache[token] = suggestions
+            while len(_sug_cache) > 500:
+                _sug_cache.pop(next(iter(_sug_cache)))
+            rows += [[btn(f"💡 {n}"[:60], GREEN, callback_data=f"sg|{i}|{token}")] for i, n in enumerate(suggestions)]
         if info:
             rows.append([btn(f"🎬 {tr(lang, 'b_info')}", BLUE, callback_data=f"inf|{token}")])
+        rows.append(
+            [
+                InlineKeyboardButton("🔍 Google", url=google_url(query)),
+                btn("❓ Help • मदद", BLUE, callback_data="nh"),
+            ]
+        )
         rows.append([btn(f"📝 {tr(lang, 'b_request')}", GREEN, callback_data=f"rq|{token}")])
         if SUPPORT_USERNAME:
             rows.append([btn(f"💬 {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}")])
         rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
         reply = await reply_with_poster(
-            target, info.get("poster") if info else None, not_found_text(query, lang, info),
+            target, info.get("poster") if info else None, not_found_text(query, lang, info, suggestions),
             InlineKeyboardMarkup(rows), quote,
         )
         schedule_delete(reply, *delete_also)
@@ -5385,7 +5601,7 @@ def file_caption(title: str, size: int, lang: str = "en", autodel: bool = True, 
         if quality:
             meta += f"  ┃  🎞 <b>{quality}</b>"
         info.append(meta)
-        text = f"{file_icon(title)} <b>{esc(tagged(title)[:name_len])}</b>\n\n" + quote("\n".join(info))
+        text = f"{file_icon(title)} <b>{esc(caption_name(title)[:name_len])}</b>\n\n" + quote("\n".join(info))
         if (title or "").lower().endswith(".mkv") or langs & {"dual", "multi"}:
             text += f"\n\n❗ <b>{ptr(lang, 'vlc')}</b>"
         if AUTO_DELETE_SECONDS > 0 and autodel:
