@@ -87,7 +87,7 @@ LIST_KEYS = ("results", "data", "items", "videos", "files", "movies", "list", "r
 class Config:
     def __init__(self):
         self.base = _env("API_BASE").rstrip("/")
-        self.search_path = _env("API_SEARCH_PATH", "/search")
+        self.search_path = _env("API_SEARCH_PATH", "/v1/search")
         self.query_param = _env("API_QUERY_PARAM", "q")
         self.method = _env("API_METHOD", "GET").upper()
         self.limit_param = _env("API_LIMIT_PARAM")
