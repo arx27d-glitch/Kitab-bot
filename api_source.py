@@ -14,7 +14,7 @@ Everything works without any variable. You can still change things in Railway / 
   API_SEARCH_PATH     /api/v1/search                     search endpoint
   API_QUERY_PARAM     keyword                            name of the search word
   API_STREAM_PATH     /stream/{id}                       stream endpoint ({id} = subjectId)
-  API_LIMIT           8                                  how many results the user sees (max 10)
+  API_LIMIT           10                                  how many results the user sees (max 10)
   API_MOVIES_ONLY     false                              true = hide series (subjectType 2)
 
   API_KEY / API_KEY_HEADER / API_KEY_PREFIX / API_KEY_PARAM / API_HEADERS   (optional, if the API ever needs a key)
@@ -22,7 +22,7 @@ Everything works without any variable. You can still change things in Railway / 
   Downloads:
   API_MAX_MB          1900       bigger files are refused (Telegram bots can upload up to 2000 MB)
   API_CONCURRENCY     2          how many files are downloaded at the same time
-  API_TIMEOUT         30         seconds for a search request
+  API_TIMEOUT         60         seconds for a search request
   API_RETRIES         4          a broken download continues from where it stopped (HTTP Range)
   API_TMP_DIR         downloads_api   temporary folder (files are deleted after the upload)
 
