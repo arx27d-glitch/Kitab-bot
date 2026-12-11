@@ -53,6 +53,12 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 import buttonfix  # noqa: F401
 
+try:
+    import api_source  # the API of a video website (optional, see the top of api_source.py)
+except Exception as _e:  # the bot works without this file
+    api_source = None
+    log.warning("api_source.py not loaded (%s)", _e)
+
 class RingHandler(logging.Handler):
     """Keeps the latest log lines in memory, so /logs can send them to the log group."""
 
@@ -1115,7 +1121,8 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
                 "/dups - find the same file saved twice and delete the copies\n"
                 "/dbset - set the database channel (<code>/dbset -100...</code>)\n"
                 "/emoji - premium emoji (<code>/emoji pack link</code>, <code>/emoji mode auto|on|off</code>)\n"
-                "/aremojis - make ONE emoji pack of all the premium emoji this bot uses (+ backup file)",
+                "/aremojis - make ONE emoji pack of all the premium emoji this bot uses (+ backup file)\n"
+                "/api - online API source (<code>/apitest name</code> tests it, <code>/apiget link</code> adds one link)",
                 expandable=True,
             )
         )
@@ -5759,6 +5766,326 @@ async def fm_cb(client: Client, cq: CallbackQuery):
 
 
 # ----------------------------------------------------------------------------
+# ONLINE API SOURCE (api_source.py): the API of a video website as one more source of files
+#
+#   * nothing is found in the library -> the bot asks the API; the results come as buttons ("Online Results")
+#   * a found page has a "🌐 Search online" button for more
+#   * tap a result -> the bot downloads the video, uploads it ONCE to the DB channel (so it is in the library
+#     for good: searchable, instant the next time) and sends it to the user like every other file
+#   * owner: /api (status)  /apitest <name> (what the API answers)  /apiget <direct link> (one link into the library)
+#   Settings: see the top of api_source.py. API_BASE not set = this whole part is off.
+# ----------------------------------------------------------------------------
+API_ON = bool(api_source and api_source.enabled())
+API_STRICT = env_bool("API_STRICT", "true")  # only the results whose name is the typed name (like the library search)
+API_SEND_AS = env("API_SEND_AS", "auto").lower()  # auto = mp4 as video, the rest as document | video | document
+
+PT["en"].update({
+    "b_online": "Search online",
+    "api_none": "Nothing found online either.",
+    "api_busy": "Please wait, your last file is still on the way.",
+    "api_prep": "Getting your file...",
+    "api_down": "Downloading",
+    "api_up": "Uploading",
+    "api_fail": "Could not get this file",
+    "api_title": "Online Results",
+    "api_tap": "Tap a result to get the file",
+})
+PT["hi"].update({
+    "b_online": "ऑनलाइन खोजें",
+    "api_none": "ऑनलाइन भी कुछ नहीं मिला।",
+    "api_busy": "थोड़ा रुकिए, आपकी पिछली फ़ाइल अभी आ रही है।",
+    "api_prep": "आपकी फ़ाइल तैयार हो रही है...",
+    "api_down": "डाउनलोड हो रही है",
+    "api_up": "अपलोड हो रही है",
+    "api_fail": "यह फ़ाइल नहीं मिल सकी",
+    "api_title": "ऑनलाइन रिज़ल्ट",
+    "api_tap": "फ़ाइल पाने के लिए रिज़ल्ट पर टैप करें",
+})
+
+_API_RESULTS: dict = {}  # search token -> the results of the API
+_API_JOBS: dict = {}     # item key -> the running download (two users of the same file share one download)
+_API_WATCH: dict = {}    # item key -> [(status message, language)] that show the progress
+_API_ACTIVE: set = set()  # users who are getting a file right now (one at a time)
+
+
+async def online_search(query: str) -> list:
+    """Results of the API for a name. [] when the API is off, fails or has nothing with this name."""
+    if not API_ON:
+        return []
+    try:
+        items = await api_source.search(query)
+    except Exception as e:
+        log.warning("Online search for %r failed (%s: %s)", query, type(e).__name__, e)
+        return []
+    if API_STRICT:
+        qkey = file_key(query)
+        items = [i for i in items if same_name(qkey, file_key(i["title"])) >= 1]
+    return items[:10]
+
+
+def online_view(query: str, items: list, token: str, lang: str):
+    text = (
+        f"🌐 <b>{ptr(lang, 'api_title')}</b>\n{LINE}\n"
+        + quote(f"🔎 <i>{esc(query[:60])}</i>\n📂 <b>{len(items)}</b>")
+        + f"\n👇 {ptr(lang, 'api_tap')}"
+    )
+    rows = []
+    for i, it in enumerate(items):
+        extra = (f" {it['quality']}" if it.get("quality") and it["quality"].lower() not in it["title"].lower() else "") + (
+            f" ({it['year']})" if it.get("year") and it["year"] not in it["title"] else ""
+        )
+        size = human(it["size"]) if it.get("size") else "☁️"
+        rows.append([InlineKeyboardButton(f"🎬 {size} ┃ {it['title'][:34]}{extra}"[:60], callback_data=f"ap|{token}|{i}")])
+    rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+def store_online(token: str, items: list):
+    _API_RESULTS[token] = items
+    while len(_API_RESULTS) > 200:
+        _API_RESULTS.pop(next(iter(_API_RESULTS)))
+
+
+async def api_notify(key: str, text: str):
+    """Shows the progress in the status message of everybody who waits for this file."""
+    for status, _ in list(_API_WATCH.get(key, [])):
+        try:
+            await status.edit_text(text, link_preview_options=NO_PREVIEW)
+        except FloodWait as e:
+            await asyncio.sleep(min(e.value, 5))
+        except Exception:
+            pass
+
+
+async def online_job(client: Client, item: dict) -> int:
+    """Downloads the video, uploads it to the DB channel, indexes it. Returns the message id in the DB channel."""
+    key = item["key"]
+
+    async def down(done, total):
+        pct = f" {done * 100 // total}%" if total else ""
+        await api_notify(key, f"⬇️ <b>{ptr('en', 'api_down')}</b> {human(done)}{('/' + human(total)) if total else ''}{pct}\n"
+                              f"<i>{esc(item['title'][:80])}</i>")
+
+    res = await api_source.download(item, down)
+    path = res["path"]
+    try:
+        last = [0.0]
+
+        async def up(current, total):
+            if time.time() - last[0] >= 4:
+                last[0] = time.time()
+                await api_notify(key, f"⬆️ <b>{ptr('en', 'api_up')}</b> {human(current)}/{human(total)} "
+                                      f"{current * 100 // max(total, 1)}%\n<i>{esc(item['title'][:80])}</i>")
+
+        as_video = API_SEND_AS == "video" or (API_SEND_AS == "auto" and res["name"].lower().endswith((".mp4", ".m4v", ".mov")))
+        caption = item["title"] + (f" ({item['year']})" if item.get("year") and item["year"] not in item["title"] else "")
+        try:
+            if as_video:
+                sent = await app.send_video(DB_CHANNEL, path, caption=caption, file_name=res["name"], supports_streaming=True, progress=up)
+            else:
+                sent = await app.send_document(DB_CHANNEL, path, caption=caption, file_name=res["name"], force_document=True, progress=up)
+        except Exception as e:
+            if isinstance(e, FloodWait):
+                raise
+            raise api_source.ApiError(f"could not upload to the DB channel ({type(e).__name__}); is the bot an admin there?")
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    await index_message(sent, notify=True)
+    await store.set_meta(f"apic:{key}", str(sent.id))
+    log.info("Online file added to the library: %s (message %s)", res["name"], sent.id)
+    return sent.id
+
+
+async def online_get(client: Client, item: dict, status, lang: str) -> int:
+    """Message id of this file in the library: already there, or downloaded now."""
+    key = item["key"]
+    cached = await store.get_meta(f"apic:{key}", "")
+    if cached.isdigit() and await store.get_file(int(cached)):
+        return int(cached)
+    _API_WATCH.setdefault(key, []).append((status, lang))
+    job = _API_JOBS.get(key)
+    if job is None:
+        job = asyncio.ensure_future(online_job(client, item))
+        _API_JOBS[key] = job
+
+        def done(_, k=key):
+            _API_JOBS.pop(k, None)
+            _API_WATCH.pop(k, None)
+
+        job.add_done_callback(done)
+    return await asyncio.shield(job)
+
+
+@app.on_callback_query(filters.regex(r"^aq\|"))
+@safe
+async def aq_cb(client: Client, cq: CallbackQuery):
+    """'Search online' under a result page."""
+    lang = await lang_of(cq.from_user)
+    token = cq.data.split("|", 1)[1]
+    query = _search_cache.get(token)
+    if not query or cq.message is None:
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    await cq.answer("🌐")
+    items = await online_search(query)
+    if not items:
+        note = await cq.message.reply(f"🌐 {ptr(lang, 'api_none')}", quote=False)
+        return schedule_delete(note, delay=30)
+    store_online(token, items)
+    text, kb = online_view(query, items, token, lang)
+    reply = await cq.message.reply(text, reply_markup=kb, quote=False, link_preview_options=NO_PREVIEW)
+    schedule_delete(reply)
+
+
+@app.on_callback_query(filters.regex(r"^ap\|[^|]{1,60}\|\d{1,2}$"))
+@safe
+async def ap_cb(client: Client, cq: CallbackQuery):
+    """A result of the API: get the file."""
+    lang = await lang_of(cq.from_user)
+    user = cq.from_user
+    _, token, idx = cq.data.split("|")
+    items = _API_RESULTS.get(token) or []
+    if int(idx) >= len(items) or cq.message is None:
+        return await cq.answer(tr(lang, "a_expired"), show_alert=True)
+    missing = await not_joined(client, user.id)
+    if missing:
+        await cq.answer(tr(lang, "a_joinfirst"), show_alert=True)
+        text, kb = await join_view(missing, lang)
+        try:
+            return await client.send_message(user.id, text, reply_markup=kb)
+        except Exception:
+            return
+    if limit_reached(user.id):
+        return await cq.answer(tr(lang, "a_limit", n=FREE_DAILY_LIMIT), show_alert=True)
+    if user.id in _API_ACTIVE:
+        return await cq.answer(ptr(lang, "api_busy"), show_alert=True)
+    item = items[int(idx)]
+    await cq.answer("⏳")
+    status = await cq.message.reply(f"⏳ <b>{ptr(lang, 'api_prep')}</b>\n<i>{esc(item['title'][:80])}</i>", quote=False)
+    _API_ACTIVE.add(user.id)
+    try:
+        mid = await online_get(client, item, status, lang)
+        sent = await send_file(client, user, lang, mid)
+        if not sent:
+            if cq_chat_id(cq) < 0 and BOT_USERNAME:
+                await cq.message.reply(tr(lang, "a_startbot"), quote=False,
+                                       reply_markup=InlineKeyboardMarkup([[btn(f"🤖 @{BOT_USERNAME}", BLUE, url=f"https://t.me/{BOT_USERNAME}?start=go")]]))
+            else:
+                await status.edit_text(f"❌ {tr(lang, 'a_filefail')}")
+                return schedule_delete(status, delay=60)
+        try:
+            await status.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        log.warning("Online file failed: %s: %s", type(e).__name__, e)
+        reason = str(e)[:200] if isinstance(e, api_source.ApiError) else type(e).__name__
+        try:
+            await status.edit_text(f"❌ <b>{ptr(lang, 'api_fail')}</b>\n<i>{esc(reason)}</i>")
+        except Exception:
+            pass
+        schedule_delete(status, delay=60)
+    finally:
+        _API_ACTIVE.discard(user.id)
+
+
+# ---------------------------------------------------------------- owner commands
+@app.on_message(filters.command("api") & admin_place & owner_filter)
+@safe
+async def api_cmd(client: Client, m: Message):
+    if api_source is None:
+        return await m.reply("❌ <b>api_source.py is missing.</b> Put it next to bot.py.", quote=True)
+    if not API_ON:
+        return await m.reply(
+            "🌐 <b>Online API is off</b>\n" + LINE + "\n"
+            + quote("Set <code>API_BASE</code> (and the other variables at the top of <code>api_source.py</code>) in Railway, "
+                    "then restart the bot.\nThen test it with <code>/apitest name</code>."),
+            quote=True,
+        )
+    s = api_source.status()
+    lines = [
+        f"🔗 <b>Search</b> : <code>{esc(s['search'])}</code>",
+        f"🔑 <b>Key</b> : {s['key']}",
+        f"🏷 <b>Search word</b> : <code>{esc(s['query_param'])}</code>",
+        f"📂 <b>Results list</b> : {esc(s['results_path'])}",
+        f"🗂 <b>Fields set by you</b> : {esc(', '.join(f'{k}={v}' for k, v in s['fields'].items()) or 'none (automatic)')}",
+        f"📥 <b>File link template</b> : {esc(s['url_template'] or 'none')}",
+        f"⚖️ <b>Max size</b> : {s['max_mb']} MB  ┃  ⚙️ <b>At the same time</b> : {s['concurrency']}",
+        f"🎯 <b>Only the typed name</b> : {'yes' if API_STRICT else 'no'}",
+    ]
+    await m.reply(
+        "🌐 <b>Online API</b>\n" + LINE + "\n" + quote("\n".join(lines))
+        + "\n💡 <code>/apitest name</code> - what the API answers\n<code>/apiget link</code> - one direct link into the library",
+        quote=True, link_preview_options=NO_PREVIEW,
+    )
+
+
+@app.on_message(filters.command("apitest") & admin_place & owner_filter)
+@safe
+async def apitest_cmd(client: Client, m: Message):
+    if not API_ON:
+        return await api_cmd(client, m)
+    query = m.text.split(None, 1)[1].strip() if len(m.command) > 1 else ""
+    if not query:
+        return await m.reply("Usage: <code>/apitest Pathaan</code>", quote=True)
+    wait = await m.reply("⏳ Asking the API...", quote=True)
+    try:
+        info = await api_source.probe(query)
+    except Exception as e:
+        return await wait.edit_text(f"❌ <b>The API test failed</b>\n<i>{esc(str(e)[:300])}</i>")
+    mapped = info["mapped"]
+    lines = [
+        f"📡 <code>{esc(info['request'][:150])}</code>",
+        f"🔑 <b>Top of the answer</b> : {esc(str(info['top']))}",
+        f"📂 <b>Results found</b> : <b>{info['count']}</b>",
+    ]
+    advice = []
+    if not info["count"]:
+        advice.append("No list of results was found. If the answer has the list under another name set <code>API_RESULTS_PATH</code> (e.g. data.items).")
+    if mapped:
+        lines += [
+            f"🎬 <b>Title</b> : {esc(mapped['title'][:60])}",
+            f"🆔 <b>Id</b> : {esc(mapped['id'][:40])}",
+            f"🔗 <b>File link</b> : {esc(mapped['url'][:90]) or '❌ none'}",
+            f"💾 <b>Size</b> : {human(mapped['size']) if mapped['size'] else 'unknown'}",
+        ]
+        if not mapped["url"] and not os.environ.get("API_URL_TEMPLATE"):
+            advice.append("No file link was found. Set <code>API_F_URL</code> to the field with the link, or <code>API_URL_TEMPLATE</code> like <code>https://site.com/api/download/{id}</code>.")
+    text = "🧪 <b>API Test</b>\n" + LINE + "\n" + quote("\n".join(lines))
+    if info["sample"]:
+        text += "\n📄 <b>First result of the API</b>\n<pre>" + esc(info["sample"][:1500]) + "</pre>"
+    if advice:
+        text += "\n" + quote("\n".join(f"💡 {a}" for a in advice))
+    await wait.edit_text(text[:4000], link_preview_options=NO_PREVIEW)
+
+
+@app.on_message(filters.command("apiget") & admin_place & owner_filter)
+@safe
+async def apiget_cmd(client: Client, m: Message):
+    """/apiget <direct link> [name]  - downloads one link into the library."""
+    if not API_ON and api_source is None:
+        return await api_cmd(client, m)
+    args = m.text.split(None, 2)[1:]
+    if not args or not args[0].startswith("http"):
+        return await m.reply("Usage: <code>/apiget https://site.com/file.mp4 Movie Name 2024</code>", quote=True)
+    url = args[0]
+    name = args[1].strip() if len(args) > 1 else os.path.splitext(os.path.basename(url.split("?")[0]))[0]
+    item = {
+        "id": hashlib.md5(url.encode()).hexdigest()[:12], "key": hashlib.md5(url.encode()).hexdigest()[:12],
+        "title": re.sub(r"[._]+", " ", name).strip() or "Video", "url": url, "size": 0, "thumb": "", "quality": "", "year": "",
+    }
+    status = await m.reply(f"⏳ <b>{ptr('en', 'api_prep')}</b>\n<i>{esc(item['title'][:80])}</i>", quote=True)
+    try:
+        mid = await online_get(client, item, status, "en")
+    except Exception as e:
+        reason = str(e)[:200] if isinstance(e, api_source.ApiError) else f"{type(e).__name__}: {str(e)[:120]}"
+        return await status.edit_text(f"❌ <b>{ptr('en', 'api_fail')}</b>\n<i>{esc(reason)}</i>")
+    await status.edit_text(f"✅ <b>Added to the library</b>\n{LINE}\n🆔 Message id: <code>{mid}</code>\nSearch it by its name to check.")
+
+
+# ----------------------------------------------------------------------------
 # SEARCH
 # ----------------------------------------------------------------------------
 _search_cache: dict = {}
@@ -6111,6 +6438,8 @@ async def build_page(query: str, page: int, token: str, lang: str = "en", group_
             nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"pg|{page + 1}|{token}"))
         rows.append(nav)
     if not group_links:
+        if API_ON:
+            rows.append([btn(f"🌐 {ptr(lang, 'b_online')}", BLUE, callback_data=f"aq|{token}")])
         rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
     return text, InlineKeyboardMarkup(rows)
 
@@ -6140,7 +6469,7 @@ def not_found_text(query: str, lang: str = "en", info: dict = None, suggestions=
             "englishseries", "newreleases", "request", "requests", "myplan", "addpremium", "delpremium", "premiums",
             "latest", "random", "watchlist", "history", "myrequests", "topsearch", "emoji",
             "new", "dubbed", "newbollywood", "newsouth", "newindian", "newhollywood", "newseries", "trendmissing",
-            "aremojis", "emojipack", "dups",
+            "aremojis", "emojipack", "dups", "api", "apitest", "apiget",
         ]
     )
 )
@@ -6188,6 +6517,14 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
         count_query(query)
 
     if not text:
+        if API_ON and not silent:
+            online = await online_search(query)
+            if online:
+                store_online(token, online)
+                otext, okb = online_view(query, online, token, lang)
+                reply = await target.reply(otext, reply_markup=okb, quote=quote, link_preview_options=NO_PREVIEW)
+                schedule_delete(reply, *delete_also)
+                return reply
         log_movie_request(user, query)
         if silent:
             return None
@@ -6638,6 +6975,9 @@ async def set_menu_commands():
         BotCommand("dups", "Find and delete duplicate files"),
         BotCommand("emoji", "Premium emoji settings"),
         BotCommand("aremojis", "One pack of all premium emoji of this bot"),
+        BotCommand("api", "Online API source: status"),
+        BotCommand("apitest", "Test the online API with a name"),
+        BotCommand("apiget", "Add one direct video link to the library"),
     ]
     try:
         await app.set_bot_commands(user_cmds)
