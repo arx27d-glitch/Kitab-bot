@@ -14,7 +14,7 @@ Everything works without any variable. You can still change things in Railway / 
   API_SEARCH_PATH     /api/v1/search                     search endpoint
   API_QUERY_PARAM     keyword                            name of the search word
   API_STREAM_PATH     /stream/{id}                       stream endpoint ({id} = subjectId)
-  API_LIMIT           10                                  how many results the user sees (max 10)
+  API_LIMIT           8                                  how many results the user sees (max 10)
   API_MOVIES_ONLY     false                              true = hide series (subjectType 2)
 
   API_KEY / API_KEY_HEADER / API_KEY_PREFIX / API_KEY_PARAM / API_HEADERS   (optional, if the API ever needs a key)
@@ -22,8 +22,11 @@ Everything works without any variable. You can still change things in Railway / 
   Downloads:
   API_MAX_MB          1900       bigger files are refused (Telegram bots can upload up to 2000 MB)
   API_CONCURRENCY     2          how many files are downloaded at the same time
-  API_TIMEOUT         60         seconds for a search request
+  API_TIMEOUT         60         seconds for one search request
+  API_SEARCH_RETRIES  2          a search that times out is tried again this many times
+  API_STREAM_WAIT     180        seconds to wait for the stream to start / send more data
   API_RETRIES         4          a broken download continues from where it stopped (HTTP Range)
+  API_FORCE_IPV4      true       connect over IPv4 only (Railway/Render often hang on IPv6 -> timeouts)
   API_TMP_DIR         downloads_api   temporary folder (files are deleted after the upload)
 
 Owner commands in the bot:  /api (status)  /apitest <name> (shows the answer of the API and what was understood)
@@ -37,6 +40,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import time
 from urllib.parse import quote, unquote, urljoin, urlparse
 
@@ -84,7 +88,10 @@ class Config:
             self.headers = {}
         self.max_mb = _int("API_MAX_MB", 1900)
         self.concurrency = max(_int("API_CONCURRENCY", 2), 1)
-        self.timeout = _int("API_TIMEOUT", 30)
+        self.timeout = max(_int("API_TIMEOUT", 60), 5)
+        self.search_retries = max(_int("API_SEARCH_RETRIES", 2), 0)
+        self.stream_wait = max(_int("API_STREAM_WAIT", 180), 10)
+        self.force_ipv4 = _bool("API_FORCE_IPV4", "true")
         self.retries = max(_int("API_RETRIES", 4), 0)
         self.tmp_dir = _env("API_TMP_DIR", "downloads_api")
         self.user_agent = _env("API_USER_AGENT", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36")
@@ -230,25 +237,48 @@ def _key_params(params: dict = None) -> dict:
     return params
 
 
+def _session(timeout):
+    """One aiohttp session. IPv4 only by default: many hosts have no working IPv6, and aiohttp then waits
+    on the IPv6 address until the timeout instead of using IPv4 (this was the TIMEOUT error)."""
+    import aiohttp
+
+    connector = aiohttp.TCPConnector(family=socket.AF_INET if CFG.force_ipv4 else 0, ttl_dns_cache=300)
+    return aiohttp.ClientSession(headers=_headers(), timeout=timeout, connector=connector)
+
+
+class _Retry(Exception):
+    """A failure that is worth one more try (timeout, connection error, HTTP 5xx / 429)."""
+
+
 async def _request_json(url: str, params: dict = None):
     import aiohttp  # imported here: the bot starts even when this file is only read, not used
 
-    timeout = aiohttp.ClientTimeout(total=CFG.timeout)
-    try:
-        async with aiohttp.ClientSession(headers=_headers(), timeout=timeout) as session:
-            async with session.get(url, params=_key_params(params)) as r:
-                if r.status in (401, 403):
-                    raise ApiError(f"the API refused the request (HTTP {r.status})")
-                if r.status >= 400:
-                    raise ApiError(f"the API answered HTTP {r.status}")
-                try:
-                    return await r.json(content_type=None)
-                except Exception:
-                    raise ApiError("the answer of the API is not JSON")
-    except asyncio.TimeoutError:
-        raise ApiError("the API did not answer in time")
-    except aiohttp.ClientError as e:
-        raise ApiError(f"could not connect to the API ({type(e).__name__})")
+    timeout = aiohttp.ClientTimeout(total=CFG.timeout, sock_connect=min(20, CFG.timeout))
+    last = ""
+    for attempt in range(CFG.search_retries + 1):
+        if attempt:
+            await asyncio.sleep(min(2 * attempt, 6))
+            log.info("API request retry %d/%d (%s)", attempt, CFG.search_retries, last)
+        try:
+            async with _session(timeout) as session:
+                async with session.get(url, params=_key_params(params)) as r:
+                    if r.status in (401, 403):
+                        raise ApiError(f"the API refused the request (HTTP {r.status})")
+                    if r.status == 429 or r.status >= 500:
+                        raise _Retry(f"the API answered HTTP {r.status}")
+                    if r.status >= 400:
+                        raise ApiError(f"the API answered HTTP {r.status}")
+                    try:
+                        return await r.json(content_type=None)
+                    except Exception:
+                        raise ApiError("the answer of the API is not JSON")
+        except _Retry as e:
+            last = str(e)
+        except asyncio.TimeoutError:
+            last = f"the API did not answer in {CFG.timeout}s"
+        except aiohttp.ClientError as e:
+            last = f"could not connect to the API ({type(e).__name__}: {str(e)[:80]})"
+    raise ApiError(f"{last} (tried {CFG.search_retries + 1} times)")
 
 
 async def search(query: str, limit: int = None) -> list:
@@ -341,11 +371,11 @@ async def download(item: dict, on_progress=None) -> dict:
     async with _SEM:  # only API_CONCURRENCY files at the same time, the others wait here
         url = await resolve_url(item)
         os.makedirs(CFG.tmp_dir, exist_ok=True)
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=180)
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=CFG.stream_wait)
         path, name, ctype = None, None, ""
         done, total, last, attempt = 0, 0, 0.0, 0
         try:
-            async with aiohttp.ClientSession(headers=_headers(), timeout=timeout) as session:
+            async with _session(timeout) as session:
                 while True:
                     headers = {"Range": f"bytes={done}-"}
                     try:
@@ -386,7 +416,7 @@ async def download(item: dict, on_progress=None) -> dict:
                         break
                     except (asyncio.TimeoutError, aiohttp.ClientError) as e:
                         attempt += 1
-                        if attempt > CFG.retries or path is None:
+                        if attempt > CFG.retries:
                             raise
                         log.info("Stream of %s broke at %s (%s), resuming (%d/%d)",
                                  item.get("id"), human(done), type(e).__name__, attempt, CFG.retries)
@@ -400,7 +430,7 @@ async def download(item: dict, on_progress=None) -> dict:
                 except OSError:
                     pass
             if isinstance(e, asyncio.TimeoutError):
-                raise ApiError("the stream did not answer in time")
+                raise ApiError(f"the stream sent no data for {CFG.stream_wait}s (tried {CFG.retries + 1} times)")
             if isinstance(e, aiohttp.ClientError):
                 raise ApiError(f"download failed ({type(e).__name__})")
             raise
@@ -421,4 +451,4 @@ def status() -> dict:
         "concurrency": CFG.concurrency,
         "limit": CFG.limit,
         "tmp_dir": CFG.tmp_dir,
-                                                        }
+    }
