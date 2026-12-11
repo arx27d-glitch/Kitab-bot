@@ -83,7 +83,7 @@ def _bool(name: str, default: str) -> bool:
 
 class Config:
     def __init__(self):
-        self.base = _env("API_BASE", "https://eliteplex-api.vercel.app").rstrip("/")
+        self.base = _env("API_BASE", "https://eliteplex-api.vercel.app/docs").rstrip("/")
         self.search_path = _env("API_SEARCH_PATH", "/mb/search")
         self.query_param = _env("API_QUERY_PARAM", "keyword")
         self.file_paths = [x.strip() for x in _env("API_FILE_PATHS", "/mb/mp4/{id},/mb/play/{id},/mb/stream/{id},/mb/cdn/{id}").split(",") if x.strip()]
