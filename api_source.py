@@ -26,6 +26,7 @@ Everything works without any variable. You can still change things in Railway / 
   API_SEARCH_RETRIES  2          a search that times out is tried again this many times
   API_STREAM_WAIT     180        seconds to wait for the stream to start / send more data
   API_RETRIES         4          a broken download continues from where it stopped (HTTP Range)
+  API_BUSY_RETRIES    6          HTTP 429 / 503 from the stream = wait (Retry-After, else 5s,10s,20s..60s) and try again
   API_FORCE_IPV4      true       connect over IPv4 only (Railway/Render often hang on IPv6 -> timeouts)
   API_TMP_DIR         downloads_api   temporary folder (files are deleted after the upload)
 
@@ -93,6 +94,7 @@ class Config:
         self.stream_wait = max(_int("API_STREAM_WAIT", 180), 10)
         self.force_ipv4 = _bool("API_FORCE_IPV4", "true")
         self.retries = max(_int("API_RETRIES", 4), 0)
+        self.busy_retries = max(_int("API_BUSY_RETRIES", 6), 0)
         self.tmp_dir = _env("API_TMP_DIR", "downloads_api")
         self.user_agent = _env("API_USER_AGENT", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36")
 
@@ -353,6 +355,17 @@ def file_name_for(item: dict, url: str, headers) -> str:
     return (sanitize(base) or "video") + ext
 
 
+def _retry_after(value, n: int) -> int:
+    """Seconds to wait after HTTP 429: the server's Retry-After, else 5, 10, 20, 40, 60, 60 ..."""
+    try:
+        sec = int(float(value))
+        if sec > 0:
+            return min(sec, 120)
+    except (TypeError, ValueError):
+        pass
+    return min(5 * 2 ** (n - 1), 60)
+
+
 def _total_from(r, start: int) -> int:
     """Full size of the file: from Content-Range ('bytes 0-1023/123456') or Content-Length."""
     m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", "") or "")
@@ -368,12 +381,12 @@ async def download(item: dict, on_progress=None) -> dict:
     import aiohttp
 
     max_bytes = CFG.max_mb * 1024 * 1024
-    async with _SEM:  # only API_CONCURRENCY files at the same time, the others wait here
+    async with _SEM:  # NOTE: API_CONCURRENCY=1 is safest if the stream server rate limits (HTTP 429)  # only API_CONCURRENCY files at the same time, the others wait here
         url = await resolve_url(item)
         os.makedirs(CFG.tmp_dir, exist_ok=True)
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=CFG.stream_wait)
         path, name, ctype = None, None, ""
-        done, total, last, attempt = 0, 0, 0.0, 0
+        done, total, last, attempt, busy = 0, 0, 0.0, 0, 0
         try:
             async with _session(timeout) as session:
                 while True:
@@ -382,6 +395,22 @@ async def download(item: dict, on_progress=None) -> dict:
                         async with session.get(url, headers=headers, params=_key_params(), allow_redirects=True) as r:
                             if r.status == 416 and done and total and done >= total:
                                 break  # already complete
+                            if r.status in (429, 502, 503, 504):
+                                # the stream server is busy / rate limited: wait and try again
+                                busy += 1
+                                if busy > CFG.busy_retries:
+                                    raise ApiError(f"the stream server is busy (HTTP {r.status}), "
+                                                   f"tried {busy} times, please try again in a few minutes")
+                                wait = _retry_after(r.headers.get("Retry-After"), busy)
+                                log.info("Stream of %s: HTTP %s, waiting %ss (%d/%d)",
+                                         item.get("id"), r.status, wait, busy, CFG.busy_retries)
+                                if on_progress:
+                                    try:
+                                        await on_progress(done, total)
+                                    except Exception:
+                                        pass
+                                await asyncio.sleep(wait)
+                                continue
                             if r.status >= 400:
                                 raise ApiError(f"the stream answered HTTP {r.status}")
                             if done and r.status != 206:
