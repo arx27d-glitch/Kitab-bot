@@ -6,7 +6,7 @@ It needs no new library: only aiohttp, which the bot already uses.
 Everything is set with variables (Railway variables / .env). Only API_BASE is required:
 
   API_BASE            https://example.com/api/v1            the API (without the endpoint)
-  API_SEARCH_PATH     /v1/search                            endpoint of the search (default /search)
+  API_SEARCH_PATH     /v1/search                            endpoint of the search (default /v1/search)
   API_QUERY_PARAM     q                                  name of the search word (q, query, search, s ...)
   API_METHOD          GET                                GET (default) or POST (the query goes as JSON)
   API_LIMIT           8                                  how many results the user sees (max 10)
