@@ -4777,6 +4777,18 @@ async def ty_resolve(it: dict):
     it["res_until"] = time.time() + (6 * 3600 if found else 3600)
 
 
+def _lib_key(text: str) -> str:
+    """Name of a title / file name for an exact compare: stop words, '&' and a trailing
+    'part one / part 1' are ignored, so 'The Kerala Story' == 'Kerala.Story.2023.720p.mkv'."""
+    key = moviedb.title_key(text or "")
+    if not key:
+        key = moviedb._simplify(to_latin(text or ""))
+    toks = [t for t in key.split() if t not in _TY_STOP]
+    if len(toks) >= 3 and toks[-2] == "part" and toks[-1] in ("1", "one", "i"):
+        toks = toks[:-2]
+    return " ".join(toks)
+
+
 async def in_library(title: str) -> bool:
     key = moviedb.title_key(title) or title.lower()
     hit = _TY_AVAIL.get(key)
@@ -4784,9 +4796,13 @@ async def in_library(title: str) -> bool:
         return hit[1]
     words = [w for w in norm(to_latin(title)).split() if w not in _TY_STOP] or norm(title).split()
     try:
-        found = bool(words) and bool(await store.find(words))
+        rows = await store.find(words) if words else []
     except Exception:
         return False
+    # store.find() is a loose substring search ("War" also hits "Warrior", "Award"...).
+    # Count the title as available only when a file's NAME is really this title.
+    want = _lib_key(title)
+    found = bool(want) and any(_lib_key(r[1]) == want for r in rows)
     if len(_TY_AVAIL) > 4000:
         _TY_AVAIL.clear()
     _TY_AVAIL[key] = (time.time() + 120, found)
