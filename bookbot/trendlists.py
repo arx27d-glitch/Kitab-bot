@@ -36,8 +36,8 @@ from urllib.parse import quote
 
 from yarl import URL
 
-import moviedb
-from moviedb import CINEMETA, _cm_item, _get_json
+from . import moviedb
+from .moviedb import CINEMETA, _cm_item, _get_json
 
 log = logging.getLogger("bookbot.trend")
 

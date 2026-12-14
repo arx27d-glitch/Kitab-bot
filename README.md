@@ -16,13 +16,31 @@ Movie/Series ka **naam** bhejo, bot file dhoond kar bhej deta hai. Poster, ratin
 - Admin: `/stats /broadcast /index /diag /logs /ban /sent /requests /premiums` aur bahut kuch (`/help` me poori list)
 - Sab settings environment variables se
 
+## Project structure
+```
+start.py          bot yahin se chalta hai
+bookbot/          saara bot code
+  bot.py          commands, search, admin
+  storage.py      MongoDB / SQLite
+  moviedb.py      movie info aur posters
+  trendlists.py   trending lists
+  i18n.py, i18n_extra.py   languages
+  quality.py      quality / language detect
+  translit.py     naam ko English letters me badalna
+  buttonfix.py    inline button fix
+  webserver.py    health server (abhi kahin se start nahi hota)
+deploy/           VPS service file
+.env.example      saare variables ka sample
+Dockerfile, Procfile, *.json, *.yaml    hosting configs
+```
+
 ## Setup
 1. **Bot banao**: @BotFather se token lo.
 2. **API ID / HASH**: https://my.telegram.org se lo.
 3. **DB channel** (private) banao, bot ko usme **admin** banao, saari files post karo.
 4. **Force-join channels** me bhi bot ko **admin** banao.
 5. **MongoDB** (Atlas free) ka `MONGO_URI` lo, warna Railway restart par data mit sakta hai.
-6. `.env.example` copy karke `.env` banao (ya Railway Variables me `railway.env` ke naam daalo).
+6. `.env.example` copy karke `.env` banao (ya Railway Variables me wahi naam daalo).
 
 ## Naye variables
 | Variable | Matlab |
@@ -52,7 +70,7 @@ User `/myplan` se apna plan dekhta hai. `FREE_DAILY_LIMIT=10` karoge to free use
 ## Run
 ```bash
 pip install -r requirements.txt
-python bot.py
+python start.py
 ```
 
 ### Docker
@@ -62,7 +80,7 @@ docker run -d --env-file .env -v $(pwd)/data:/data -e DB_PATH=/data/files.db mov
 ```
 
 ### Railway / Heroku / Render / VPS
-Repo connect karo, dashboard me variables daalo. Start command: `python bot.py`
+Repo connect karo, dashboard me variables daalo. Start command: `python start.py`
 
 ## GitHub par upload
 `.env` aur `*.session` file `.gitignore` me hain, isliye token/secrets GitHub par **nahi** jayenge. Kabhi `.env` commit mat karna.

@@ -30,7 +30,7 @@ from urllib.parse import quote
 import aiohttp
 from yarl import URL
 
-from translit import to_latin
+from .translit import to_latin
 
 log = logging.getLogger("bookbot.moviedb")
 

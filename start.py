@@ -1,6 +1,6 @@
 """Launcher for the MOVIE HUB bot.  Run it with:  python start.py
 
-bot.py is NOT changed. This file fixes the Railway login problem
+This file also fixes the Railway login problem
 ("500 RPC_CALL_FAIL (caused by auth.ImportBotAuthorization)"):
 
 1. LOGIN RETRY   - if Telegram answers with a temporary error (500, flood wait, network),
@@ -91,7 +91,7 @@ if SESSION_DIR:
 
     Client.__init__ = _init_with_workdir
 
-import bot  # noqa: E402  (must come after the patch above, it creates the Client)
+from bookbot import bot  # noqa: E402  (must come after the patch above, it creates the Client)
 
 log = bot.log
 

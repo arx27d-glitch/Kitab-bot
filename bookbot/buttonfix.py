@@ -1,6 +1,6 @@
 """buttonfix.py - makes every inline button (Help / Home / About / Language / Close ...) reliable.
 
-bot.py already has `import buttonfix` right after load_dotenv(). Nothing else has to change in bot.py.
+bot.py already has `from . import buttonfix` right after load_dotenv(). Nothing else has to change in bot.py.
 
 What this file does:
 1. PRIVATE CHAT FIX. In a private chat, Telegram does not hand the message of a button press to the

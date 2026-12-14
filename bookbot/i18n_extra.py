@@ -5,7 +5,7 @@ English + Hindi are written here. Every other language automatically falls back 
 """
 import logging
 
-from i18n import T
+from .i18n import T
 
 log = logging.getLogger("bookbot.i18n")
 
