@@ -38,6 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
+from .names import best_title
 from .i18n import LANGS, detect_lang, tr
 from . import i18n_extra  # noqa: F401  (adds the texts of the new features to i18n)
 from . import moviedb
@@ -172,7 +173,7 @@ PREMIUM_NO_AUTODELETE = env_bool("PREMIUM_NO_AUTODELETE", "true")  # premium use
 PREMIUM_SKIP_JOIN = env_bool("PREMIUM_SKIP_JOIN", "false")  # premium users don't need the force-join channels
 
 # Text added at the end of every file name (buttons + caption), before the extension. "" = off
-FILE_TAG = env("FILE_TAG", "[@OVN3RS]")
+FILE_TAG = ""  # koi tag / channel naam nahi judta
 # 0 = the tag is only shown in buttons/caption. A number (MB) = files up to this size are re-uploaded with
 # the new real file name (slower, uses bandwidth). Bigger files keep their name, the caption has the tag.
 RENAME_MAX_MB = int(env("RENAME_MAX_MB", "0") or 0)
@@ -899,9 +900,7 @@ def schedule_file_delete(client: Client, sent: Message, user, lang: str, msg_id:
                 + quote(
                     f"{file_icon(title)} {esc(tagged(title)[:150])}\n"
                     f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}"
-                )
-                + "\n"
-                + powered_by(lang),
+                ),
                 reply_markup=InlineKeyboardMarkup(
                     [[btn(f"🔄 {tr(lang, 'b_again')}", GREEN, callback_data=f"again|{msg_id}")]]
                 ),
@@ -2078,11 +2077,12 @@ async def index_message(m: Message, notify: bool = False) -> bool:
     caption = m.caption or ""
     title = getattr(media, "file_name", None) or caption or f"file_{m.id}"
     search = search_text(title, caption)
+    shown = best_title(title, caption)
     await store.upsert_file(m.id, title, search, media.file_size or 0, media.file_id, caption)
     log.info("Indexed: %s", title)
     if notify:
         await record_latest(m.id)
-        task = asyncio.create_task(notify_requesters(m.id, title, search))
+        task = asyncio.create_task(notify_requesters(m.id, shown, search))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     return True
@@ -6462,8 +6462,8 @@ async def send_file(client: Client, user, lang: str, msg_id: int, errors: list =
     size = (row or {}).get("size", 0)
     # premium users can keep their files (no auto-delete)
     autodel = AUTO_DELETE_SECONDS > 0 and not (PREMIUM_NO_AUTODELETE and is_premium(user.id))
-    caption = file_caption(title, size, lang, autodel, (row or {}).get("caption") or "")
-    kb = file_keyboard(lang, msg_id)
+    caption = esc(pretty_name(title))  # sirf naam: koi link, button ya extra text nahi
+    kb = None
     sent = None
 
     # 0) optional: small files are re-uploaded with the tag in the REAL file name

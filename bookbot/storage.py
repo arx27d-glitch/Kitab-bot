@@ -10,6 +10,8 @@ import sqlite3
 import time
 from typing import List, Optional, Tuple
 
+from .names import best_title
+
 log = logging.getLogger("bookbot.storage")
 
 
@@ -69,11 +71,11 @@ class SqliteStore:
         if not words:
             return []
         sql = (
-            "SELECT msg_id, title, size FROM files WHERE "
+            "SELECT msg_id, title, size, caption FROM files WHERE "
             + " AND ".join(["search LIKE ? ESCAPE '\\'"] * len(words))
             + " ORDER BY title LIMIT 2000"
         )
-        return [tuple(r) for r in self.db.execute(sql, [_like(w) for w in words]).fetchall()]
+        return [(r[0], best_title(r[1], r[3]), r[2]) for r in self.db.execute(sql, [_like(w) for w in words]).fetchall()]
 
     async def find_any(self, words: List[str], limit: int = 200) -> List[Tuple[int, str, int]]:
         """Kam se kam ek word match kare; jyada words match wale pehle."""
@@ -83,17 +85,17 @@ class SqliteStore:
         score = " + ".join(["(search LIKE ? ESCAPE '\\')"] * len(words))
         where = " OR ".join(["search LIKE ? ESCAPE '\\'"] * len(words))
         sql = (
-            f"SELECT msg_id, title, size FROM files WHERE {where} "
+            f"SELECT msg_id, title, size, caption FROM files WHERE {where} "
             f"ORDER BY ({score}) DESC, title LIMIT {int(limit)}"
         )
-        return [tuple(r) for r in self.db.execute(sql, like + like).fetchall()]
+        return [(r[0], best_title(r[1], r[3]), r[2]) for r in self.db.execute(sql, like + like).fetchall()]
 
     async def get_file(self, msg_id: int) -> Optional[dict]:
         r = self.db.execute(
             "SELECT msg_id, title, file_id, caption, size FROM files WHERE msg_id=?", (msg_id,)
         ).fetchone()
         return (
-            {"msg_id": r[0], "title": r[1], "file_id": r[2], "caption": r[3], "size": r[4] or 0}
+            {"msg_id": r[0], "title": best_title(r[1], r[3]), "file_id": r[2], "caption": r[3], "size": r[4] or 0}
             if r
             else None
         )
@@ -208,16 +210,16 @@ class MongoStore:
         if not words:
             return []
         conds = [{"search": {"$regex": re.escape(w)}} for w in words]
-        cur = self.db.files.find({"$and": conds}, {"title": 1, "size": 1}).sort("title", 1)
+        cur = self.db.files.find({"$and": conds}, {"title": 1, "size": 1, "caption": 1}).sort("title", 1)
         docs = await cur.to_list(length=2000)
-        return [(d["_id"], d.get("title", ""), d.get("size", 0)) for d in docs]
+        return [(d["_id"], best_title(d.get("title", ""), d.get("caption", "")), d.get("size", 0)) for d in docs]
 
     async def find_any(self, words: List[str], limit: int = 200) -> List[Tuple[int, str, int]]:
         """Kam se kam ek word match kare; jyada words match wale pehle."""
         if not words:
             return []
         conds = [{"search": {"$regex": re.escape(w)}} for w in words]
-        cur = self.db.files.find({"$or": conds}, {"title": 1, "size": 1, "search": 1}).limit(1000)
+        cur = self.db.files.find({"$or": conds}, {"title": 1, "size": 1, "search": 1, "caption": 1}).limit(1000)
         docs = await cur.to_list(length=1000)
 
         def score(d):
@@ -225,7 +227,7 @@ class MongoStore:
             return sum(1 for w in words if w in text)
 
         docs.sort(key=lambda d: (-score(d), d.get("title", "")))
-        return [(d["_id"], d.get("title", ""), d.get("size", 0)) for d in docs[:limit]]
+        return [(d["_id"], best_title(d.get("title", ""), d.get("caption", "")), d.get("size", 0)) for d in docs[:limit]]
 
     async def get_file(self, msg_id: int) -> Optional[dict]:
         d = await self.db.files.find_one({"_id": msg_id})
@@ -233,7 +235,7 @@ class MongoStore:
             return None
         return {
             "msg_id": d["_id"],
-            "title": d.get("title", ""),
+            "title": best_title(d.get("title", ""), d.get("caption", "")),
             "file_id": d.get("file_id"),
             "caption": d.get("caption", ""),
             "size": d.get("size", 0),
