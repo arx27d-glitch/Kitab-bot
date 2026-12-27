@@ -70,23 +70,24 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
         msg_id, kind, old_year = (saved.split(":") + ["", ""])[:3] if saved else ("", "", "")
     year = year or old_year
 
-    qualities, langs = set(), set()
+    qualities, langs, found = set(), set(), False
     season = key.split("|")[1]
     for row_id, title, _size in await store.find(words_of(base)):
         if moviedb.title_key(title) != key.split("|")[0]:
             continue
         if ",".join(map(str, detect_seasons(title))) != season:
             continue
-        if year and moviedb.year_in(title) not in ("", year):
-            continue
         row = await store.get_file(row_id) or {}
         text = f"{title} {row.get('caption') or ''} {row.get('file_name') or ''}"
+        if year and file_year(title, row) not in ("", year):
+            continue
+        found = True
         q = detect_quality(title) or detect_quality(text)
         if q:
             qualities.add(q)
         langs.update(detect_languages(text))
-    if not (qualities or langs) and not msg_id:
-        log.info("Poster post: no quality/language found for %s, posting name only", base)
+    if not found:
+        return None
 
     lines = [f"🎬 <b>{html.escape(base)}</b>" + (f" ({year})" if year else "")]
     if season:
@@ -96,16 +97,16 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
     if langs:
         lines.append("🔊 Language: " + ", ".join(LANG_NAMES[c] for c in sorted(langs, key=LANG_ORDER.index)))
     text = "\n".join(lines)
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📥 Movie Download Karein", url=make_link(bot, base))]]) if bot else None
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📥 Download Now", url=make_link(bot, base))]]) if bot else None
 
     if msg_id:  # pehle se post hai: usi ko update karo
         try:
             edit = app.edit_message_caption if kind == "p" else app.edit_message_text
             await edit(channel, int(msg_id), text, reply_markup=kb)
             await store.set_meta(f"post:{key}", f"{msg_id}:{kind}:{year}")
-            return
+            return "updated"
         except MessageNotModified:
-            return
+            return "updated"
         except FloodWait:
             raise
         except Exception as e:
@@ -125,3 +126,29 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
     if sent is None:
         sent = await app.send_message(channel, text, reply_markup=kb)
     await store.set_meta(f"post:{key}", f"{sent.id}:{kind}:{year}")
+    return "new"
+
+
+def file_year(title: str, row: dict) -> str:
+    return moviedb.year_in(title) or moviedb.year_in(f"{row.get('caption') or ''} {row.get('file_name') or ''}")
+
+
+def group_key(title: str):
+    """(naam, season): ek group = ek post."""
+    return moviedb.title_key(title), ",".join(map(str, detect_seasons(title)))
+
+
+async def post_now(app, store, channel, title: str, year: str, words_of, bot: str):
+    """/arpost ke liye turant post. Return: "new", "updated" ya None."""
+    name, season = group_key(title)
+    base = moviedb.clean_title(title)
+    if not name:
+        return None
+    for attempt in (1, 2):
+        try:
+            async with _lock:
+                return await _publish(app, store, channel, f"{name}|{season}", base, year, words_of, bot)
+        except FloodWait as e:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(e.value + 1)

@@ -5100,6 +5100,88 @@ async def ty_refresh_cb(client: Client, cq: CallbackQuery):
     await edit(cq.message, text, kb)
 
 
+_arpost_running = False
+
+
+async def arpost_latest_items(year: int) -> dict:
+    """Is saal ke wo movies / series jo bot me hain: {(naam, season): file title}."""
+    found = {}
+    # 1) jin files ke naam / caption me is saal ka year likha hai
+    for mid, title, _size in await store.find([str(year)]):
+        row = await store.get_file(mid) or {}
+        if poster.file_year(title, row) == str(year):
+            found.setdefault(poster.group_key(title), title)
+    # 2) is saal ki release list (bina year wali files bhi pakdi jati hain)
+    for sec in ("all", "sr", "bs"):
+        items, _pending = await ty_section(sec, year, wait=45)
+        for it in items:
+            if ty_state(it, year) == "soon" or not await in_library(it["title"]):
+                continue
+            words = [w for w in norm(to_latin(it["title"])).split() if w not in _TY_STOP]
+            want = _lib_key(it["title"])
+            for mid, title, _size in await store.find(words) if words else []:
+                if _lib_key(title) != want:
+                    continue
+                row = await store.get_file(mid) or {}
+                if poster.file_year(title, row) in ("", str(year)):
+                    found.setdefault(poster.group_key(title), title)
+    return found
+
+
+@app.on_message(filters.command("arpost") & admin_place & admin_filter)
+@safe
+async def arpost_cmd(client: Client, m: Message):
+    """/arpost <movie name>  |  /arpost latest"""
+    global _arpost_running
+    if not POST_CHANNEL:
+        return await m.reply("⚠️ Please set <code>POST_CHANNEL</code> first.", quote=True)
+    parts = (m.text or "").split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query:
+        return await m.reply("<code>/arpost movie name</code>\n<code>/arpost latest</code>", quote=True)
+    if _arpost_running:
+        return await m.reply("⏳ Another /arpost is already running.", quote=True)
+    _arpost_running = True
+    try:
+        status = await m.reply("🔎 Searching...", quote=True)
+        latest = query.lower() == "latest"
+        if latest:
+            year = str(ty_year())
+            items = await arpost_latest_items(int(year))
+        else:
+            year = poster.moviedb.year_in(query)
+            name = poster.moviedb.clean_title(query) or query
+            want = poster.moviedb.title_key(name)
+            items = {}
+            for _mid, title, _size in await store.find(search_text(name, "").split()):
+                items.setdefault(poster.group_key(title), title)
+            exact = {k: v for k, v in items.items() if k[0] == want}
+            items = exact or dict(list(items.items())[:5])
+        done = {"new": 0, "updated": 0}
+        failed = 0
+        for title in sorted(items.values(), key=str.lower):
+            try:
+                result = await poster.post_now(
+                    client, store, parse_chat(POST_CHANNEL), title, year,
+                    lambda t: search_text(t, "").split(), BOT_USERNAME)
+            except Exception as e:
+                log.warning("/arpost failed for %s (%s: %s)", title, type(e).__name__, e)
+                failed += 1
+                continue
+            if result:
+                done[result] += 1
+                await asyncio.sleep(4)  # Telegram ki channel limit
+        if not items:
+            text = "❌ No matching file found in the bot."
+        else:
+            text = f"✅ New posts: {done['new']}\n♻️ Updated posts: {done['updated']}"
+            if failed:
+                text += f"\n⚠️ Failed: {failed} (check /logs and make sure the bot is an admin in the channel)"
+        await status.edit_text(text)
+    finally:
+        _arpost_running = False
+
+
 @app.on_message(filters.command("trendmissing") & admin_place & admin_filter)
 @safe
 async def trendmissing_cmd(client: Client, m: Message):
@@ -6164,7 +6246,7 @@ def not_found_text(query: str, lang: str = "en", info: dict = None, suggestions=
             "info", "trending", "popular", "bollywood", "hollywood", "south", "otherwood", "hindiseries",
             "englishseries", "newreleases", "request", "requests", "myplan", "addpremium", "delpremium", "premiums",
             "latest", "random", "watchlist", "history", "myrequests", "topsearch", "emoji",
-            "new", "dubbed", "newbollywood", "newsouth", "newindian", "newhollywood", "newseries", "trendmissing",
+            "new", "dubbed", "newbollywood", "newsouth", "newindian", "newhollywood", "newseries", "trendmissing", "arpost",
             "aremojis", "emojipack", "dups",
         ]
     )
