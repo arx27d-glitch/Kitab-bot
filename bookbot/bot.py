@@ -2087,7 +2087,7 @@ async def index_message(m: Message, notify: bool = False) -> bool:
     if notify:
         await record_latest(m.id)
         if POST_CHANNEL:
-            poster.queue(app, store, parse_chat(POST_CHANNEL), shown, lambda t: search_text(t, "").split())
+            poster.queue(app, store, parse_chat(POST_CHANNEL), shown, lambda t: search_text(t, "").split(), BOT_USERNAME)
         task = asyncio.create_task(notify_requesters(m.id, shown, search))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
@@ -2280,6 +2280,9 @@ async def start_cmd(client: Client, m: Message):
             if len(_pending_file) > 5000:
                 _pending_file.clear()
             _pending_file[m.from_user.id] = int(wanted.group(1))
+        query = poster.read_link(m.command[1]) if len(m.command) > 1 else ""
+        if query:  # channel post ka button: language / join ke baad yahi search chalegi
+            _pending_query[m.from_user.id] = (m, query)
     chosen = await has_chosen_lang(m.from_user.id)
     plain_start = not (m.chat.id > 0 and len(m.command) > 1)  # no file link behind it
     # order: 1) language buttons  2) force-join  3) welcome
@@ -6515,6 +6518,10 @@ async def send_file(client: Client, user, lang: str, msg_id: int, errors: list =
 
 async def deliver_pending(client: Client, user, chat_id: int, lang: str) -> bool:
     """A file was asked for with a group button (/start f123): send it now. True if there was one."""
+    pending = _pending_query.pop(user.id, None)
+    if pending:
+        await do_search(client, pending[0], pending[1])
+        return True
     msg_id = _pending_file.pop(user.id, None)
     if msg_id is None:
         return False

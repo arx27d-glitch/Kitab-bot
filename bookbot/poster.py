@@ -1,9 +1,11 @@
 """POST_CHANNEL: nayi file aane par poster + naam + quality + language ka post (ek movie = ek post)."""
 import asyncio
+import base64
 import html
 import logging
 
 from pyrogram.errors import FloodWait, MessageNotModified
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from . import moviedb, trendlists
 from .quality import LANG_NAMES, LANG_ORDER, ORDER, detect_languages, detect_quality, detect_seasons
@@ -14,7 +16,26 @@ _timers: dict = {}
 _lock = asyncio.Lock()
 
 
-def queue(app, store, channel, name: str, words_of):
+def make_link(bot: str, name: str) -> str:
+    """https://t.me/bot?start=s_<naam base64> (Telegram ki limit: 64 characters)."""
+    words = name.split()
+    while len(words) > 1 and len(" ".join(words).encode()) > 46:
+        words.pop()
+    raw = " ".join(words).encode()[:46].decode("utf-8", "ignore")
+    return f"https://t.me/{bot}?start=s_" + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def read_link(payload: str) -> str:
+    if not payload.startswith("s_"):
+        return ""
+    try:
+        data = payload[2:]
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore").strip()[:100]
+    except ValueError:
+        return ""
+
+
+def queue(app, store, channel, name: str, words_of, bot: str = ""):
     """name = caption wala saaf naam, words_of(text) -> search ke words."""
     base = moviedb.clean_title(name)
     key = moviedb.title_key(name)
@@ -26,21 +47,21 @@ def queue(app, store, channel, name: str, words_of):
     if old:
         old[0].cancel()
         year = year or old[1]
-    task = asyncio.create_task(_later(app, store, channel, key, base, year, words_of))
+    task = asyncio.create_task(_later(app, store, channel, key, base, year, words_of, bot))
     _timers[key] = (task, year)
 
 
-async def _later(app, store, channel, key, base, year, words_of):
+async def _later(app, store, channel, key, base, year, words_of, bot):
     await asyncio.sleep(WAIT)
     _timers.pop(key, None)  # ab naya upload is kaam ko cancel nahi karega
     try:
         async with _lock:
-            await _publish(app, store, channel, key, base, year, words_of)
+            await _publish(app, store, channel, key, base, year, words_of, bot)
     except Exception as e:
         log.warning("Poster post failed for %s (%s: %s)", base, type(e).__name__, e)
 
 
-async def _publish(app, store, channel, key, base, year, words_of):
+async def _publish(app, store, channel, key, base, year, words_of, bot):
     saved = await store.get_meta(f"post:{key}")
     msg_id, kind, old_year = (saved.split(":") + ["", ""])[:3] if saved else ("", "", "")
     if year and old_year and year != old_year:  # same naam, alag saal = alag movie
@@ -75,11 +96,12 @@ async def _publish(app, store, channel, key, base, year, words_of):
     if langs:
         lines.append("🔊 Language: " + ", ".join(LANG_NAMES[c] for c in sorted(langs, key=LANG_ORDER.index)))
     text = "\n".join(lines)
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📥 Movie Download Karein", url=make_link(bot, base))]]) if bot else None
 
     if msg_id:  # pehle se post hai: usi ko update karo
         try:
             edit = app.edit_message_caption if kind == "p" else app.edit_message_text
-            await edit(channel, int(msg_id), text)
+            await edit(channel, int(msg_id), text, reply_markup=kb)
             await store.set_meta(f"post:{key}", f"{msg_id}:{kind}:{year}")
             return
         except MessageNotModified:
@@ -94,12 +116,12 @@ async def _publish(app, store, channel, key, base, year, words_of):
     url = (info or {}).get("poster")
     if url:
         try:
-            sent = await app.send_photo(channel, await trendlists.poster_34(url) or url, caption=text)
+            sent = await app.send_photo(channel, await trendlists.poster_34(url) or url, caption=text, reply_markup=kb)
             kind = "p"
         except FloodWait as e:
             await asyncio.sleep(e.value + 1)
         except Exception as e:
             log.info("Poster not sent (%s)", e)
     if sent is None:
-        sent = await app.send_message(channel, text)
+        sent = await app.send_message(channel, text, reply_markup=kb)
     await store.set_meta(f"post:{key}", f"{sent.id}:{kind}:{year}")
