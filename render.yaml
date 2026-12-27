@@ -32,6 +32,7 @@ services:
       - { key: OWNER_USERNAME, sync: false }
       - { key: SUPPORT_USERNAME, sync: false }
       - { key: UPDATES_CHANNEL, sync: false }
+      - { key: POST_CHANNEL, sync: false }
       - { key: AUTO_DELETE_SECONDS, value: "300" }
 # Paid worker (no web server needed):
 #  - type: worker

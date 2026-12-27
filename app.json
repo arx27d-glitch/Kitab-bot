@@ -25,6 +25,7 @@
     "OWNER_USERNAME": { "required": false },
     "SUPPORT_USERNAME": { "required": false },
     "UPDATES_CHANNEL": { "required": false },
+    "POST_CHANNEL": { "required": false },
     "AUTO_DELETE_SECONDS": { "value": "300" },
     "REQUEST_VERIFY": { "value": "true" }
   }

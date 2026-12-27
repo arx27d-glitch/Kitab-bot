@@ -39,6 +39,7 @@ from pyrogram.types import (
 )
 
 from .names import best_title
+from . import poster
 from .i18n import LANGS, detect_lang, tr
 from . import i18n_extra  # noqa: F401  (adds the texts of the new features to i18n)
 from . import moviedb
@@ -137,6 +138,7 @@ BOT_NAME = env("BOT_NAME", "MOVIE HUB Bot")
 OWNER_USERNAME = env("OWNER_USERNAME").lstrip("@")
 SUPPORT_USERNAME = env("SUPPORT_USERNAME").lstrip("@")
 UPDATES_CHANNEL = env("UPDATES_CHANNEL").lstrip("@")
+POST_CHANNEL = env("POST_CHANNEL")  # poster wale posts is channel par
 START_PIC = env("START_PIC")  # optional default welcome photo (admin can override with /setstart)
 
 # Shown in the About page ("CREATOR") and in every file caption ("Powered by ...")
@@ -2084,6 +2086,8 @@ async def index_message(m: Message, notify: bool = False) -> bool:
     log.info("Indexed: %s", title)
     if notify:
         await record_latest(m.id)
+        if POST_CHANNEL:
+            poster.queue(app, store, parse_chat(POST_CHANNEL), shown, lambda t: search_text(t, "").split())
         task = asyncio.create_task(notify_requesters(m.id, shown, search))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
