@@ -61,7 +61,7 @@ async def _later(app, store, channel, key, base, year, words_of, bot):
         log.warning("Poster post failed for %s (%s: %s)", base, type(e).__name__, e)
 
 
-async def _publish(app, store, channel, key, base, year, words_of, bot):
+async def _publish(app, store, channel, key, base, year, words_of, bot, repost=False, edit_only=False):
     saved = await store.get_meta(f"post:{key}")
     msg_id, kind, old_year = (saved.split(":") + ["", ""])[:3] if saved else ("", "", "")
     if year and old_year and year != old_year:  # same naam, alag saal = alag movie
@@ -89,17 +89,33 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
     if not found:
         return None
 
-    lines = [f"🎬 <b>{html.escape(base)}</b>" + (f" ({year})" if year else "")]
+    info = await moviedb.lookup(f"{base} {year}".strip(), min_score=0.72, timeout=15.0) or {}
+    bar = "━━━━━━━━━━━━━━"
+    lines = ["✨ <b>NOW AVAILABLE</b> ✨", bar,
+             f"🎬 <b>{html.escape(base.upper())}</b>" + (f"  <i>({year})</i>" if year else "")]
+    details = []
+    if info.get("rating"):
+        details.append(f"⭐ <b>Rating:</b> {info['rating']}/10")
+    if info.get("genres"):
+        details.append("🎭 <b>Genre:</b> " + html.escape(", ".join(info["genres"][:3])))
     if season:
-        lines.append(f"📺 Season: {season}")
+        details.append(f"📺 <b>Season:</b> {season}")
     if qualities:
-        lines.append("💿 Quality: " + " | ".join(sorted(qualities, key=ORDER.index)))
+        details.append("💿 <b>Quality:</b> " + " • ".join(sorted(qualities, key=ORDER.index)))
     if langs:
-        lines.append("🔊 Language: " + ", ".join(LANG_NAMES[c] for c in sorted(langs, key=LANG_ORDER.index)))
+        details.append("🔊 <b>Audio:</b> " + " • ".join(LANG_NAMES[c] for c in sorted(langs, key=LANG_ORDER.index)))
+    if details:
+        lines.append("<blockquote>" + "\n".join(details) + "</blockquote>")
+    plot = " ".join((info.get("plot") or "").split())
+    if plot:
+        if len(plot) > 220:
+            plot = plot[:220].rsplit(" ", 1)[0] + "…"
+        lines.append(f"<blockquote expandable>📖 <b>Storyline</b>\n{html.escape(plot)}</blockquote>")
+    lines += [bar, "⚡ <i>Tap below to download</i>"]
     text = "\n".join(lines)
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("📥 Download Now", url=make_link(bot, base))]]) if bot else None
 
-    if msg_id:  # pehle se post hai: usi ko update karo
+    if msg_id and not repost:  # pehle se post hai: usi ko update karo
         try:
             edit = app.edit_message_caption if kind == "p" else app.edit_message_text
             await edit(channel, int(msg_id), text, reply_markup=kb)
@@ -110,11 +126,12 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
         except FloodWait:
             raise
         except Exception as e:
+            if edit_only:  # refresh: delete kiya hua post wapas nahi aata
+                raise
             log.info("Old post not editable (%s), posting again", e)
 
-    info = await moviedb.lookup(f"{base} {year}".strip(), min_score=0.72, timeout=15.0)
     sent, kind = None, "t"
-    url = (info or {}).get("poster")
+    url = info.get("poster")
     if url:
         try:
             sent = await app.send_photo(channel, await trendlists.poster_34(url) or url, caption=text, reply_markup=kb)
@@ -126,6 +143,12 @@ async def _publish(app, store, channel, key, base, year, words_of, bot):
     if sent is None:
         sent = await app.send_message(channel, text, reply_markup=kb)
     await store.set_meta(f"post:{key}", f"{sent.id}:{kind}:{year}")
+    if msg_id:  # naya post ban gaya, ab purana hatao
+        try:
+            await app.delete_messages(channel, int(msg_id))
+        except Exception as e:
+            log.info("Old post not deleted (%s)", e)
+        return "updated"
     return "new"
 
 
@@ -138,7 +161,7 @@ def group_key(title: str):
     return moviedb.title_key(title), ",".join(map(str, detect_seasons(title)))
 
 
-async def post_now(app, store, channel, title: str, year: str, words_of, bot: str):
+async def post_now(app, store, channel, title: str, year: str, words_of, bot: str, repost: bool = False):
     """/arpost ke liye turant post. Return: "new", "updated" ya None."""
     name, season = group_key(title)
     base = moviedb.clean_title(title)
@@ -147,8 +170,42 @@ async def post_now(app, store, channel, title: str, year: str, words_of, bot: st
     for attempt in (1, 2):
         try:
             async with _lock:
-                return await _publish(app, store, channel, f"{name}|{season}", base, year, words_of, bot)
+                return await _publish(app, store, channel, f"{name}|{season}", base, year, words_of, bot, repost)
         except FloodWait as e:
             if attempt == 2:
                 raise
             await asyncio.sleep(e.value + 1)
+
+
+async def refresh_all(app, store, channel, words_of, bot: str):
+    """Pehle bheje gaye sab posts ko usi jagah naye design mein badlo. Return: (updated, failed)."""
+    updated = failed = 0
+    for meta_key in await store.meta_keys("post:"):
+        parts = meta_key[5:].split("|")
+        saved = (await store.get_meta(meta_key)).split(":")
+        if len(parts) < 2 or len(saved) < 3:
+            continue
+        name, season, year = parts[0], parts[1], saved[2]
+        title = next((t for _m, t, _s in await store.find(words_of(name)) if group_key(t) == (name, season)), "")
+        if not title:  # file ab bot mein nahi hai
+            failed += 1
+            continue
+        for attempt in (1, 2):
+            try:
+                async with _lock:
+                    result = await _publish(app, store, channel, f"{name}|{season}", moviedb.clean_title(title),
+                                            year, words_of, bot, edit_only=True)
+                updated += bool(result)
+                failed += not result
+                break
+            except FloodWait as e:
+                if attempt == 2:
+                    failed += 1
+                else:
+                    await asyncio.sleep(e.value + 1)
+            except Exception as e:
+                log.info("Post not refreshed: %s (%s)", name, e)
+                failed += 1
+                break
+        await asyncio.sleep(3)
+    return updated, failed

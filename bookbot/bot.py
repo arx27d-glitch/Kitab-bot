@@ -5103,7 +5103,7 @@ async def ty_refresh_cb(client: Client, cq: CallbackQuery):
 _arpost_running = False
 
 
-async def arpost_latest_items(year: int) -> dict:
+async def arpost_latest_items(year: int, dates: dict) -> dict:
     """Is saal ke wo movies / series jo bot me hain: {(naam, season): file title}."""
     found = {}
     # 1) jin files ke naam / caption me is saal ka year likha hai
@@ -5124,7 +5124,9 @@ async def arpost_latest_items(year: int) -> dict:
                     continue
                 row = await store.get_file(mid) or {}
                 if poster.file_year(title, row) in ("", str(year)):
-                    found.setdefault(poster.group_key(title), title)
+                    key = poster.group_key(title)
+                    found.setdefault(key, title)
+                    dates[key] = (it.get("month") or 0, it.get("day") or 0)
     return found
 
 
@@ -5138,16 +5140,21 @@ async def arpost_cmd(client: Client, m: Message):
     parts = (m.text or "").split(maxsplit=1)
     query = parts[1].strip() if len(parts) > 1 else ""
     if not query:
-        return await m.reply("<code>/arpost movie name</code>\n<code>/arpost latest</code>", quote=True)
+        return await m.reply("<code>/arpost movie name</code>\n<code>/arpost latest</code>\n<code>/arpost refresh</code>", quote=True)
     if _arpost_running:
         return await m.reply("⏳ Another /arpost is already running.", quote=True)
     _arpost_running = True
     try:
         status = await m.reply("🔎 Searching...", quote=True)
+        if query.lower() == "refresh":
+            updated, failed = await poster.refresh_all(
+                client, store, parse_chat(POST_CHANNEL), lambda t: search_text(t, "").split(), BOT_USERNAME)
+            return await status.edit_text(f"✅ Updated posts: {updated}\n⚠️ Could not update: {failed}")
         latest = query.lower() == "latest"
+        dates = {}
         if latest:
             year = str(ty_year())
-            items = await arpost_latest_items(int(year))
+            items = await arpost_latest_items(int(year), dates)
         else:
             year = poster.moviedb.year_in(query)
             name = poster.moviedb.clean_title(query) or query
@@ -5159,11 +5166,12 @@ async def arpost_cmd(client: Client, m: Message):
             items = exact or dict(list(items.items())[:5])
         done = {"new": 0, "updated": 0}
         failed = 0
-        for title in sorted(items.values(), key=str.lower):
+        # purani release pehle, sabse nayi aakhir mein (channel ke sabse neeche)
+        for key, title in sorted(items.items(), key=lambda kv: (dates.get(kv[0], (0, 0)), kv[1].lower())):
             try:
                 result = await poster.post_now(
                     client, store, parse_chat(POST_CHANNEL), title, year,
-                    lambda t: search_text(t, "").split(), BOT_USERNAME)
+                    lambda t: search_text(t, "").split(), BOT_USERNAME, repost=latest)
             except Exception as e:
                 log.warning("/arpost failed for %s (%s: %s)", title, type(e).__name__, e)
                 failed += 1

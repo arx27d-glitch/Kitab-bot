@@ -127,6 +127,10 @@ class SqliteStore:
         self.db.commit()
 
     # meta
+    async def meta_keys(self, prefix: str) -> List[str]:
+        rows = self.db.execute("SELECT key FROM meta WHERE substr(key,1,?)=?", (len(prefix), prefix)).fetchall()
+        return [r[0] for r in rows]
+
     async def get_meta(self, key: str, default: str = "") -> str:
         r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return r[0] if r else default
@@ -265,6 +269,10 @@ class MongoStore:
         await self.db.forwarded.replace_one({"_id": uid}, {"_id": uid}, upsert=True)
 
     # meta
+    async def meta_keys(self, prefix: str) -> List[str]:
+        cur = self.db.meta.find({"_id": {"$regex": "^" + re.escape(prefix)}}, {"_id": 1})
+        return [d["_id"] for d in await cur.to_list(length=None)]
+
     async def get_meta(self, key: str, default: str = "") -> str:
         d = await self.db.meta.find_one({"_id": key})
         return d["value"] if d else default
