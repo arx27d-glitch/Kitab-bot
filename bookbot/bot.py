@@ -5150,7 +5150,7 @@ async def arpost_cmd(client: Client, m: Message):
         if query.lower() == "trending":
             count = await trending.publish(
                 client, store, parse_chat(POST_CHANNEL), await trending_items(ty_year()),
-                lambda t: search_text(t, "").split(), BOT_USERNAME, str(ty_year()), force=True)
+                BOT_USERNAME, str(ty_year()), force=True)
             return await status.edit_text(
                 f"✅ Trending posted: {count}" if count else "❌ No trending title of this year found in the bot.")
         if query.lower() == "refresh":
@@ -5197,36 +5197,46 @@ async def arpost_cmd(client: Client, m: Message):
         _arpost_running = False
 
 
-async def trending_items(year: int) -> list:
-    """Is saal ke trending titles jo bot me hain: [(file title, poster url)], popular pehle."""
-    movies = await trendlists.get_category("nw")
-    series = await trendlists.get_category("ps")
+async def trending_items(year: int) -> dict:
+    """Is saal ke trending titles jo bot me hain: {"hw"/"in": [(file title, poster url)]}, popular pehle."""
+    movies = await trendlists._pool("mt")  # popularity order, har item ka group (holly / bolly / south)
+    series = await trendlists._pool("st")
     ranked = []
     for i in range(max(len(movies), len(series))):
         ranked += movies[i:i + 1] + series[i:i + 1]
-    result, seen = [], set()
-    for it in ranked:
-        if str(it.get("year", ""))[:4] != str(year):
-            continue
-        want = _lib_key(it["title"])
-        words = [w for w in norm(to_latin(it["title"])).split() if w not in _TY_STOP]
-        for mid, title, _size in await store.find(words) if words else []:
-            row = await store.get_file(mid) or {}
-            if _lib_key(title) == want and poster.file_year(title, row) in ("", str(year)):
-                if poster.group_key(title)[0] not in seen:
-                    seen.add(poster.group_key(title)[0])
-                    result.append((title, it.get("poster") or ""))
+    regions = {"hw": ({"holly"}, ("hw",)), "in": ({"bolly", "south", "indian_other"}, ("bw", "te", "ta", "ml", "kn"))}
+    result = {}
+    for region, (groups, sections) in regions.items():
+        candidates = [it for it in ranked if it.get("group") in groups and str(it.get("year", ""))[:4] == str(year)]
+        for sec in sections:  # popular list kam pade to release list se poora karo
+            extra, _pending = await ty_section(sec, year, wait=30)
+            candidates += [it for it in extra if ty_state(it, year) != "soon"]
+        picked, seen = [], set()
+        for it in candidates:
+            if len(picked) >= trending.MAX_ITEMS:
                 break
-    return result[:trending.MAX_POSTS]
+            want = _lib_key(it["title"])
+            words = [w for w in norm(to_latin(it["title"])).split() if w not in _TY_STOP]
+            if want in seen or not words:
+                continue
+            for mid, title, _size in await store.find(words):
+                row = await store.get_file(mid) or {}
+                if _lib_key(title) == want and poster.file_year(title, row) in ("", str(year)):
+                    seen.add(want)
+                    picked.append((title, it.get("poster") or ""))
+                    break
+        result[region] = picked
+    return result
 
 
-@app.on_callback_query(filters.regex(r"^tp\|\d+$"))
+@app.on_callback_query(filters.regex(r"^tp\|(hw|in)\|\d+$"))
 @safe
 async def trending_vote_cb(client: Client, cq: CallbackQuery):
-    names, votes = await trending.vote(store, cq.from_user.id, int(cq.data.split("|")[1]))
+    _tag, region, index = cq.data.split("|")
+    names, votes = await trending.vote(store, region, cq.from_user.id, int(index))
     await cq.answer("Thanks for voting!")
     try:
-        await cq.message.edit_reply_markup(trending.keyboard(names, votes, BOT_USERNAME))
+        await cq.message.edit_reply_markup(trending.keyboard(region, names, votes, BOT_USERNAME))
     except Exception:
         pass  # same vote again
 
@@ -6851,7 +6861,7 @@ async def main():
     spawn(ty_loop())
     if POST_CHANNEL and TREND_HOUR >= 0:
         spawn(trending.loop(app, store, parse_chat(POST_CHANNEL), trending_items,
-                            lambda t: search_text(t, "").split(), BOT_USERNAME, TREND_HOUR))
+                            BOT_USERNAME, TREND_HOUR))
     await resolve_groups()
     _log_queue = asyncio.Queue(maxsize=2000)
     worker = asyncio.create_task(_log_worker())
