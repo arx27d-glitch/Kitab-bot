@@ -172,6 +172,9 @@ REQUEST_LIMIT = int(env("REQUEST_LIMIT", "10") or 10)
 # ---- Premium plan (optional). Admins give it with /addpremium.
 # FREE_DAILY_LIMIT: files per day for free users (0 = unlimited for everybody)
 FREE_DAILY_LIMIT = int(env("FREE_DAILY_LIMIT", "0") or 0)
+# Refer & Earn: every REFER_COUNT invited users give REFER_DAYS of premium (0 = off)
+REFER_COUNT = int(env("REFER_COUNT", "3") or 0)
+REFER_DAYS = int(env("REFER_DAYS", "3") or 0)
 PREMIUM_NO_AUTODELETE = env_bool("PREMIUM_NO_AUTODELETE", "true")  # premium users keep their files
 PREMIUM_SKIP_JOIN = env_bool("PREMIUM_SKIP_JOIN", "false")  # premium users don't need the force-join channels
 
@@ -687,6 +690,96 @@ def limit_reached(user_id: int) -> bool:
     return downloads_today(user_id) >= FREE_DAILY_LIMIT
 
 
+# ----------------------------------------------------------------------------
+# REFER & EARN: a referral counts only for a brand new user, after he passes force-join.
+# ----------------------------------------------------------------------------
+_refer_lock = asyncio.Lock()
+
+
+def refer_enabled() -> bool:
+    return REFER_COUNT > 0 and REFER_DAYS > 0
+
+
+async def remember_referrer(user_id: int, referrer: int):
+    """Call BEFORE the new user is saved."""
+    if not refer_enabled() or referrer == user_id:
+        return
+    if await store.has_user(user_id) or await store.get_meta(f"ref_done:{user_id}"):
+        return
+    if await store.has_user(referrer):
+        await store.set_meta(f"ref_pending:{user_id}", str(referrer))
+
+
+async def confirm_referral(client: Client, user_id: int):
+    """Counts a waiting referral and gives the reward."""
+    if not refer_enabled():
+        return
+    async with _refer_lock:
+        referrer = await store.get_meta(f"ref_pending:{user_id}")
+        if not referrer or await store.get_meta(f"ref_done:{user_id}"):
+            return
+        referrer = int(referrer)
+        await store.set_meta(f"ref_done:{user_id}", "1")
+        await store.set_meta(f"ref_pending:{user_id}", "")
+        count = int(await store.get_meta(f"ref_count:{referrer}", "0")) + 1
+        await store.set_meta(f"ref_count:{referrer}", str(count))
+        rewarded = count % REFER_COUNT == 0
+        if rewarded:
+            PREMIUM[referrer] = max(PREMIUM.get(referrer, 0), time.time()) + REFER_DAYS * 86400
+            await save_premium()
+    text = (
+        f"🎉 You earned <b>{REFER_DAYS} days of Premium</b>!"
+        if rewarded
+        else f"👥 A friend joined with your link. {REFER_COUNT - count % REFER_COUNT} more for your reward."
+    )
+    try:
+        await client.send_message(referrer, text)
+    except Exception as e:
+        log.info("Could not tell referrer %s: %s", referrer, e)
+
+
+async def refer_view(user_id: int, lang: str, with_home: bool = False):
+    count = int(await store.get_meta(f"ref_count:{user_id}", "0"))
+    link = f"https://t.me/{BOT_USERNAME}?start=ref{user_id}"
+    text = (
+        f"🎁 <b>Refer &amp; Earn</b>\n{LINE}\n"
+        f"Invite {REFER_COUNT} new friends and get <b>{REFER_DAYS} days of Premium</b>.\n\n"
+        f"🔗 Your link:\n<code>{link}</code>\n\n"
+        f"👥 Friends joined: <b>{count}</b>\n"
+        f"⏭ Next reward in: <b>{REFER_COUNT - count % REFER_COUNT}</b>"
+    )
+    share = "https://t.me/share/url?url=" + urlquote(link, safe="")
+    rows = [[InlineKeyboardButton("📤 Share my link", url=share)]]
+    if with_home:
+        rows.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
+    return text, InlineKeyboardMarkup(rows)
+
+
+@app.on_message(filters.command("refer") & user_place)
+@safe
+async def refer_cmd(_, m: Message):
+    if not m.from_user or not refer_enabled():
+        return
+    text, kb = await refer_view(m.from_user.id, await lang_of(m.from_user))
+    await m.reply(text, reply_markup=kb, quote=True, link_preview_options=NO_PREVIEW)
+
+
+@app.on_callback_query(filters.regex(r"^refer$"))
+@safe
+async def refer_cb(_, cq: CallbackQuery):
+    await cq.answer()
+    text, kb = await refer_view(cq.from_user.id, await lang_of(cq.from_user), with_home=True)
+    await edit(cq.message, text, kb)
+
+
+@app.on_callback_query(filters.regex(r"^more$"))
+@safe
+async def more_cb(_, cq: CallbackQuery):
+    await cq.answer()
+    lang = await lang_of(cq.from_user)
+    await edit(cq.message, welcome_text(cq.from_user, lang), more_keyboard(lang))
+
+
 async def log_start(client: Client, user, is_new: bool):
     """Sends a 'user started the bot' card to LOG_GROUP."""
     if not LOG_GROUP:
@@ -1051,14 +1144,10 @@ def welcome_text(user, lang: str = "en") -> str:
         f"✨ <b>{esc(BOT_NAME)}</b> ✨\n"
         + LINE
         + f"\n👋 {tr(lang, 'hello', mention=user.mention)}\n\n"
-        + quote(
-            f"🔍 <b>{tr(lang, 'f_search')}</b>\n"
-            f"📥 <b>{tr(lang, 'f_delivery')}</b>\n"
-            f"⭐ <b>{tr(lang, 'f_info')}</b>\n"
-            f"⏳ {tr(lang, 'f_autodel', minutes=minutes())}"
-        )
-        + f"\n🎬 {tr(lang, 'send_name')}\n\n"
-        f"💡 <i>{tr(lang, 'tip')}</i> <code>Coolie </code>\n"
+        + f"🎬 <b>{tr(lang, 'send_name')}</b>\n"
+        + f"💡 <i>{tr(lang, 'tip')}</i> <code>Coolie</code>\n\n"
+        + quote(f"📥 {tr(lang, 'f_delivery')}\n⏳ {tr(lang, 'f_autodel', minutes=minutes())}")
+        + "\n"
         + powered_by(lang)
     )
 
@@ -1178,11 +1267,8 @@ def share_button(lang: str = "en"):
 
 
 def home_keyboard(lang: str = "en"):
+    """Short main menu. Everything else is under More."""
     rows = [
-        [
-            btn(f"📖 {tr(lang, 'b_help')}", BLUE, callback_data="help"),
-            btn(f"ℹ️ {tr(lang, 'b_about')}", GREEN, callback_data="about"),
-        ],
         [
             btn(f"🔥 {tr(lang, 'b_trending')}", GREEN, callback_data="trend"),
             btn(f"🆕 {ptr(lang, 'b_latest')}", BLUE, callback_data="latest"),
@@ -1191,22 +1277,35 @@ def home_keyboard(lang: str = "en"):
             btn(f"🎲 {ptr(lang, 'b_random')}", GREEN, callback_data="rnd"),
             btn(f"❤️ {ptr(lang, 'b_wl')}", BLUE, callback_data="wl"),
         ],
+        [btn(f"💎 {tr(lang, 'plan_title')}", GREEN, callback_data="plan")],
+    ]
+    if refer_enabled():
+        rows[-1].append(btn("🎁 Refer & Earn", BLUE, callback_data="refer"))
+    rows.append([InlineKeyboardButton("☰ More", callback_data="more")])
+    return InlineKeyboardMarkup(rows)
+
+
+def more_keyboard(lang: str = "en"):
+    rows = [
+        [
+            btn(f"📖 {tr(lang, 'b_help')}", BLUE, callback_data="help"),
+            btn(f"ℹ️ {tr(lang, 'b_about')}", GREEN, callback_data="about"),
+        ],
         [
             InlineKeyboardButton(f"🕘 {ptr(lang, 'b_hist')}", callback_data="hist"),
-            btn(f"💎 {tr(lang, 'plan_title')}", GREEN, callback_data="plan"),
+            InlineKeyboardButton(f"📝 {ptr(lang, 'b_myreq')}", callback_data="myreq"),
         ],
     ]
-    last = [InlineKeyboardButton(f"📝 {ptr(lang, 'b_myreq')}", callback_data="myreq")]
     share = share_button(lang)
     if share:
-        last.append(share)
-    rows.append(last)
+        rows.append([share])
     links = link_buttons(lang)
     if links:
         rows.append(links)
     if OWNER_USERNAME:
         rows.append([btn(f"👑 {tr(lang, 'b_owner')}", GREEN, url=f"https://t.me/{OWNER_USERNAME}")])
     rows.append([InlineKeyboardButton(f"🌐 {tr(lang, 'b_lang')}", callback_data="lang")])
+    rows.append([InlineKeyboardButton(f"🏠 {tr(lang, 'b_home')}", callback_data="home")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -2264,6 +2363,7 @@ async def open_home(client: Client, chat_id: int, user):
     if missing:
         text, kb = await join_view(missing, lang)
         return await client.send_message(chat_id, text, reply_markup=kb, link_preview_options=NO_PREVIEW)
+    await confirm_referral(client, user.id)
     if await deliver_pending(client, user, chat_id, lang):
         return
     await send_welcome(client, chat_id, user, lang)
@@ -2273,6 +2373,9 @@ async def open_home(client: Client, chat_id: int, user):
 @safe
 async def start_cmd(client: Client, m: Message):
     if m.chat.id > 0:  # private chat only: groups are not saved as bot users / start cards
+        referral = re.fullmatch(r"ref(\d{1,15})", m.command[1]) if len(m.command) > 1 else None
+        if referral:
+            await remember_referrer(m.from_user.id, int(referral.group(1)))
         is_new = await register_user(m.from_user.id)
         wanted = re.fullmatch(r"f(\d{1,12})", m.command[1]) if len(m.command) > 1 else None
         if is_new or not wanted:
@@ -6442,6 +6545,7 @@ async def do_search(client: Client, m: Message, query: str, silent: bool = False
         if missing:
             text, kb = await join_view(missing, lang)
             return await m.reply(text, reply_markup=kb, quote=True)
+        await confirm_referral(client, m.from_user.id)
 
     try:
         await client.send_chat_action(m.chat.id, enums.ChatAction.TYPING)
@@ -6509,6 +6613,7 @@ async def recheck_cb(client: Client, cq: CallbackQuery):
         await edit(cq.message, text, kb)
         return
     await cq.answer("🎉 " + tr(lang, "a_thanks"))
+    await confirm_referral(client, cq.from_user.id)
     if await deliver_pending(client, cq.from_user, cq_chat_id(cq), lang):
         await cq_delete(cq)
         return
@@ -6804,6 +6909,7 @@ async def set_menu_commands():
         BotCommand("south", "South Indian top 10"),
         BotCommand("request", "Request a movie: /request name"),
         BotCommand("myplan", "My plan and downloads"),
+        BotCommand("refer", "Invite friends, get Premium"),
         BotCommand("latest", "Latest uploads"),
         BotCommand("random", "Surprise me with a movie"),
         BotCommand("watchlist", "My saved titles"),

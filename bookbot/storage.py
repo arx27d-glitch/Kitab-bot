@@ -104,6 +104,9 @@ class SqliteStore:
         return self.db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
 
     # users
+    async def has_user(self, user_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM users WHERE user_id=?", (user_id,)).fetchone() is not None
+
     async def add_user(self, user_id: int):
         self.db.execute("INSERT OR IGNORE INTO users VALUES(?)", (user_id,))
         self.db.commit()
@@ -249,6 +252,9 @@ class MongoStore:
         return await self.db.files.count_documents({})
 
     # users
+    async def has_user(self, user_id: int) -> bool:
+        return await self.db.users.find_one({"_id": user_id}) is not None
+
     async def add_user(self, user_id: int):
         await self.db.users.replace_one({"_id": user_id}, {"_id": user_id}, upsert=True)
 
