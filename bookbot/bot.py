@@ -756,7 +756,6 @@ async def refer_view(user_id: int, lang: str, with_home: bool = False):
 
 
 @app.on_message(filters.command("refer") & user_place)
-@safe
 async def refer_cmd(_, m: Message):
     if not m.from_user or not refer_enabled():
         return
@@ -765,7 +764,6 @@ async def refer_cmd(_, m: Message):
 
 
 @app.on_callback_query(filters.regex(r"^refer$"))
-@safe
 async def refer_cb(_, cq: CallbackQuery):
     await cq.answer()
     text, kb = await refer_view(cq.from_user.id, await lang_of(cq.from_user), with_home=True)
@@ -773,7 +771,6 @@ async def refer_cb(_, cq: CallbackQuery):
 
 
 @app.on_callback_query(filters.regex(r"^more$"))
-@safe
 async def more_cb(_, cq: CallbackQuery):
     await cq.answer()
     lang = await lang_of(cq.from_user)
