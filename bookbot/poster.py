@@ -143,6 +143,7 @@ async def _publish(app, store, channel, key, base, year, words_of, bot, repost=F
     if sent is None:
         sent = await app.send_message(channel, text, reply_markup=kb)
     await store.set_meta(f"post:{key}", f"{sent.id}:{kind}:{year}")
+    await store.set_meta("last_post", str(sent.id))
     if msg_id:  # naya post ban gaya, ab purana hatao
         try:
             await app.delete_messages(channel, int(msg_id))

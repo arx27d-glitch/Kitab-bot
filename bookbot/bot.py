@@ -39,7 +39,7 @@ from pyrogram.types import (
 )
 
 from .names import best_title
-from . import poster
+from . import poster, trending
 from .i18n import LANGS, detect_lang, tr
 from . import i18n_extra  # noqa: F401  (adds the texts of the new features to i18n)
 from . import moviedb
@@ -139,6 +139,7 @@ OWNER_USERNAME = env("OWNER_USERNAME").lstrip("@")
 SUPPORT_USERNAME = env("SUPPORT_USERNAME").lstrip("@")
 UPDATES_CHANNEL = env("UPDATES_CHANNEL").lstrip("@")
 POST_CHANNEL = env("POST_CHANNEL")  # poster wale posts is channel par
+TREND_HOUR = int(env("TREND_HOUR", "20") or 20)  # IST, -1 = auto band
 START_PIC = env("START_PIC")  # optional default welcome photo (admin can override with /setstart)
 
 # Shown in the About page ("CREATOR") and in every file caption ("Powered by ...")
@@ -5140,12 +5141,18 @@ async def arpost_cmd(client: Client, m: Message):
     parts = (m.text or "").split(maxsplit=1)
     query = parts[1].strip() if len(parts) > 1 else ""
     if not query:
-        return await m.reply("<code>/arpost movie name</code>\n<code>/arpost latest</code>\n<code>/arpost refresh</code>", quote=True)
+        return await m.reply("<code>/arpost movie name</code>\n<code>/arpost latest</code>\n<code>/arpost refresh</code>\n<code>/arpost trending</code>", quote=True)
     if _arpost_running:
         return await m.reply("⏳ Another /arpost is already running.", quote=True)
     _arpost_running = True
     try:
         status = await m.reply("🔎 Searching...", quote=True)
+        if query.lower() == "trending":
+            count = await trending.publish(
+                client, store, parse_chat(POST_CHANNEL), await trending_items(ty_year()),
+                lambda t: search_text(t, "").split(), BOT_USERNAME, str(ty_year()), force=True)
+            return await status.edit_text(
+                f"✅ Trending posted: {count}" if count else "❌ No trending title of this year found in the bot.")
         if query.lower() == "refresh":
             updated, failed = await poster.refresh_all(
                 client, store, parse_chat(POST_CHANNEL), lambda t: search_text(t, "").split(), BOT_USERNAME)
@@ -5188,6 +5195,40 @@ async def arpost_cmd(client: Client, m: Message):
         await status.edit_text(text)
     finally:
         _arpost_running = False
+
+
+async def trending_items(year: int) -> list:
+    """Is saal ke trending titles jo bot me hain: [(file title, poster url)], popular pehle."""
+    movies = await trendlists.get_category("nw")
+    series = await trendlists.get_category("ps")
+    ranked = []
+    for i in range(max(len(movies), len(series))):
+        ranked += movies[i:i + 1] + series[i:i + 1]
+    result, seen = [], set()
+    for it in ranked:
+        if str(it.get("year", ""))[:4] != str(year):
+            continue
+        want = _lib_key(it["title"])
+        words = [w for w in norm(to_latin(it["title"])).split() if w not in _TY_STOP]
+        for mid, title, _size in await store.find(words) if words else []:
+            row = await store.get_file(mid) or {}
+            if _lib_key(title) == want and poster.file_year(title, row) in ("", str(year)):
+                if poster.group_key(title)[0] not in seen:
+                    seen.add(poster.group_key(title)[0])
+                    result.append((title, it.get("poster") or ""))
+                break
+    return result[:trending.MAX_POSTS]
+
+
+@app.on_callback_query(filters.regex(r"^tp\|\d+$"))
+@safe
+async def trending_vote_cb(client: Client, cq: CallbackQuery):
+    names, votes = await trending.vote(store, cq.from_user.id, int(cq.data.split("|")[1]))
+    await cq.answer("Thanks for voting!")
+    try:
+        await cq.message.edit_reply_markup(trending.keyboard(names, votes, BOT_USERNAME))
+    except Exception:
+        pass  # same vote again
 
 
 @app.on_message(filters.command("trendmissing") & admin_place & admin_filter)
@@ -6808,6 +6849,9 @@ async def main():
     spawn(pe_loop())
     spawn(pe_autoload())
     spawn(ty_loop())
+    if POST_CHANNEL and TREND_HOUR >= 0:
+        spawn(trending.loop(app, store, parse_chat(POST_CHANNEL), trending_items,
+                            lambda t: search_text(t, "").split(), BOT_USERNAME, TREND_HOUR))
     await resolve_groups()
     _log_queue = asyncio.Queue(maxsize=2000)
     worker = asyncio.create_task(_log_worker())
