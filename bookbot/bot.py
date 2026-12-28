@@ -5148,11 +5148,13 @@ async def arpost_cmd(client: Client, m: Message):
     try:
         status = await m.reply("🔎 Searching...", quote=True)
         if query.lower() == "trending":
+            lists = await trending_items(ty_year())
             count = await trending.publish(
-                client, store, parse_chat(POST_CHANNEL), await trending_items(ty_year()),
-                BOT_USERNAME, str(ty_year()), force=True)
+                client, store, parse_chat(POST_CHANNEL), lists, BOT_USERNAME, str(ty_year()), force=True)
+            found = f"Hollywood: {len(lists['hw'])} titles\nIndian: {len(lists['in'])} titles"
             return await status.edit_text(
-                f"✅ Trending posted: {count}" if count else "❌ No trending title of this year found in the bot.")
+                f"✅ Trending posts: {count}\n{found}" if count
+                else "❌ No trending title of this year found in the bot.")
         if query.lower() == "refresh":
             updated, failed = await poster.refresh_all(
                 client, store, parse_chat(POST_CHANNEL), lambda t: search_text(t, "").split(), BOT_USERNAME)
@@ -5226,7 +5228,38 @@ async def trending_items(year: int) -> dict:
                     picked.append((title, it.get("poster") or ""))
                     break
         result[region] = picked
+    await trending_fill(result, year)
     return result
+
+
+async def trending_fill(result: dict, year: int):
+    """List 10 se kam ho to bot ki is saal wali files se poori karo (country internet se pata hoti hai)."""
+    if all(len(v) >= trending.MAX_ITEMS for v in result.values()):
+        return
+    used = {poster.group_key(t)[0] for v in result.values() for t, _u in v}
+    newest = sorted(await store.find([str(year)]), key=lambda r: r[0], reverse=True)
+    checked = 0
+    for mid, title, _size in newest:
+        name = poster.group_key(title)[0]
+        if checked >= 60 or name in used:
+            continue
+        row = await store.get_file(mid) or {}
+        if poster.file_year(title, row) != str(year):
+            continue
+        used.add(name)
+        checked += 1
+        try:
+            info = await moviedb.lookup(f"{moviedb.clean_title(title)} {year}", min_score=0.72, timeout=10.0)
+            if not info or not info.get("imdb_id"):
+                continue
+            kind = "series" if info.get("type") == "series" else "movie"
+            group, _lang = trendlists.classify(await trendlists._meta_of(kind, info["imdb_id"]))
+        except Exception as e:
+            log.info("Trending: could not check %s (%s)", title, e)
+            continue
+        region = "hw" if group == "holly" else "in" if group in ("bolly", "south", "indian_other") else ""
+        if region and len(result[region]) < trending.MAX_ITEMS:
+            result[region].append((title, info.get("poster") or ""))
 
 
 @app.on_callback_query(filters.regex(r"^tp\|(hw|in)\|\d+$"))
