@@ -82,7 +82,7 @@ _JUNK_RE = re.compile(
     r"(?:\d{3,4}p|\d{3,4}x\d{3,4}|4k|"
     r"s\d{1,2}(?:e\d{1,3})?(?:-?e?\d{1,3})?|"
     r"e\d{1,3}|ep\d{1,3}|season\d{0,2}|"
-    r"(?:19|20)[0-3]\d|"
+    r"(?:19\d\d|20[0-3]\d)|"
     r"\d+(?:\.\d+)?(?:gb|mb)|"
     r"(?:dd|ddp|aac|ac3|eac3|dts)\d*)"
 )
@@ -127,7 +127,7 @@ def year_in(text: str) -> str:
     """A release year (1900 - next year) found in a file name / query, else ''.
     '2012 (2009) 720p' -> 2009, '1917.2019.1080p' -> 2019, 'Blade Runner 2049' -> ''."""
     t = re.sub(r"\d{3,4}p", " ", text or "", flags=re.I)
-    found = re.findall(r"\(\s*((?:19|20)[0-3]\d)\s*\)", t) or re.findall(r"(?<!\d)((?:19|20)[0-3]\d)(?!\d)", t)
+    found = re.findall(r"\(\s*((?:19\d\d|20[0-3]\d))\s*\)", t) or re.findall(r"(?<!\d)((?:19\d\d|20[0-3]\d))(?!\d)", t)
     found = [y for y in found if int(y) <= _THIS_YEAR + 1]
     return found[-1] if found else ""
 

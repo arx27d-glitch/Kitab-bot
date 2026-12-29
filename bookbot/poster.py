@@ -5,7 +5,7 @@ import html
 import logging
 
 from pyrogram.errors import FloodWait, MessageNotModified
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 
 from . import moviedb, trendlists
 from .quality import LANG_NAMES, LANG_ORDER, ORDER, detect_languages, detect_quality, detect_seasons
@@ -117,8 +117,12 @@ async def _publish(app, store, channel, key, base, year, words_of, bot, repost=F
 
     if msg_id and not repost:  # pehle se post hai: usi ko update karo
         try:
-            edit = app.edit_message_caption if kind == "p" else app.edit_message_text
-            await edit(channel, int(msg_id), text, reply_markup=kb)
+            wide = await trendlists.poster_wide(info) if kind == "p" else None
+            if wide:  # also swaps an old vertical picture for the horizontal one
+                await app.edit_message_media(channel, int(msg_id), InputMediaPhoto(wide, caption=text), reply_markup=kb)
+            else:
+                edit = app.edit_message_caption if kind == "p" else app.edit_message_text
+                await edit(channel, int(msg_id), text, reply_markup=kb)
             await store.set_meta(f"post:{key}", f"{msg_id}:{kind}:{year}")
             return "updated"
         except MessageNotModified:
@@ -134,7 +138,7 @@ async def _publish(app, store, channel, key, base, year, words_of, bot, repost=F
     url = info.get("poster")
     if url:
         try:
-            sent = await app.send_photo(channel, await trendlists.poster_34(url) or url, caption=text, reply_markup=kb)
+            sent = await app.send_photo(channel, await trendlists.poster_wide(info) or url, caption=text, reply_markup=kb)
             kind = "p"
         except FloodWait as e:
             await asyncio.sleep(e.value + 1)

@@ -12,7 +12,6 @@ Env variables (all optional):
 import asyncio
 import logging
 import os
-from pathlib import Path
 
 import aiohttp
 from aiohttp import web
@@ -38,24 +37,11 @@ async def start_if_needed():
     if not port.isdigit() or os.environ.get("DISABLE_WEBSERVER", "").strip().lower() in ("1", "true", "yes"):
         return None
 
-    web_dir = Path(__file__).resolve().parent.parent / "web"
-
     async def ok(_request):
         return web.Response(text="MOVIE HUB bot is running")
 
-    async def player(_request):
-        return web.FileResponse(web_dir / "player.html")
-
-    async def mini(_request):
-        from . import bot  # username is known only after the bot has logged in
-        if not bot.BOT_USERNAME:
-            return web.Response(status=503, text="Bot start ho raha hai, thodi der me try karo")
-        html = (web_dir / "app.html").read_text(encoding="utf-8")
-        return web.Response(text=html.replace("__BOT__", bot.BOT_USERNAME), content_type="text/html")
-
     app = web.Application()
-    app.router.add_get("/", player)
-    app.router.add_get("/app", mini)
+    app.router.add_get("/", ok)
     app.router.add_get("/health", ok)
     runner = web.AppRunner(app)
     await runner.setup()

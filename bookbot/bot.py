@@ -1,5 +1,6 @@
 import asyncio
 import collections
+from difflib import SequenceMatcher
 import functools
 import hashlib
 import html
@@ -2506,14 +2507,6 @@ async def addadmin_cmd(client: Client, m: Message):
     ALL_ADMINS.add(uid)
     await save_admins()
     await set_menu_commands()
-    webapp_url = os.environ.get("WEBAPP_URL", "").strip().rstrip("/")
-    if webapp_url:
-        try:
-            from pyrogram.types import MenuButtonWebApp, WebAppInfo
-            await app.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="Get File", web_app=WebAppInfo(url=webapp_url + "/app")))
-        except Exception as e:
-            log.warning("Mini app menu button not set (%s)", e)
     try:
         await client.send_message(
             uid, "🎉 <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /help to see the commands."
@@ -3680,13 +3673,14 @@ def info_keyboard(info: dict, lang: str = "en"):
     )
 
 
-async def reply_with_poster(target: Message, poster: str, text: str, kb, quote: bool = True):
-    """Replies with the poster (cut to 3:4) and the text as its caption. If the poster can't be sent: only the text."""
+async def reply_with_poster(target: Message, info: dict, text: str, kb, quote: bool = True):
+    """Replies with the poster (horizontal 16:9) and the text as its caption. If the poster can't be sent: only the text."""
+    poster = (info or {}).get("poster")
     if poster and plain_len(text) <= 1024:
         for attempt in (0, 1):
             try:
-                # attempt 0: our own 3:4 picture (trendlists.poster_34). attempt 1: the plain url as a fallback
-                photo = await trendlists.poster_34(poster) if attempt == 0 else poster
+                # attempt 0: our own 16:9 picture (trendlists.poster_wide). attempt 1: the plain url as a fallback
+                photo = await trendlists.poster_wide(info) if attempt == 0 else poster
                 if not photo:
                     continue
                 return await target.reply_photo(photo, caption=text, reply_markup=kb, quote=quote)
@@ -3701,7 +3695,7 @@ async def send_info_card(target: Message, info: dict, lang: str, quote: bool = T
     if len(_info_by_id) > 500:
         _info_by_id.clear()
     _info_by_id[info["id"]] = info
-    reply = await reply_with_poster(target, info.get("poster"), info_text(info, lang), info_keyboard(info, lang), quote)
+    reply = await reply_with_poster(target, info, info_text(info, lang), info_keyboard(info, lang), quote)
     schedule_delete(reply, *delete_also)
     return reply
 
@@ -6184,12 +6178,28 @@ def _phon_key(key: str) -> str:
     return " ".join(p for p in (phon(w) for w in key.split()) if p)
 
 
+_ROMAN = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8"}
+
+
+def _loose_key(key: str) -> str:
+    """'spider man' = 'spiderman', 'kgf chapter 2' = 'kgf 2', 'rocky ii' = 'rocky 2', '&' = 'and'."""
+    words = [_ROMAN.get(w, w) for w in key.split() if w != "and"]
+    if len(words) > 1 and words[0] == "the":
+        words = words[1:]
+    return "".join(
+        w for i, w in enumerate(words)
+        if not (w in ("chapter", "part") and i + 1 < len(words) and words[i + 1].isdigit())
+    )
+
+
 def same_name(query_key: str, file_name_key: str) -> int:
     """0 = another name, 1 = the same name, 2 = the same name written differently (same sound)."""
     if not query_key or not file_name_key:
         return 0
     qv, fv = _key_variants(query_key), _key_variants(file_name_key)
     if qv & fv:
+        return 1
+    if {_loose_key(x) for x in qv} & {_loose_key(x) for x in fv}:
         return 1
     for q in qv:
         if file_name_key.startswith(q + " ") and _series_tail(file_name_key[len(q) + 1:].split()):
@@ -6208,7 +6218,7 @@ def _word_sets(words: list) -> list:
     return [words] + ([core] if core and core != words else [])
 
 
-async def run_search(query: str):
+async def _name_search(query: str):
     """(results, fuzzy). STRICT_SEARCH: only files whose name is the typed name (fuzzy is always False).
 
     Typed in Latin letters: the first step that finds files wins (the exact name, else the same name written
@@ -6250,6 +6260,55 @@ async def run_search(query: str):
         candidates = await store.find_any(prefixes, limit=800) if prefixes else []
         take(candidates, qkey, 1, 2)
     return list(found.values()), False
+
+
+async def _typo_search(query: str):
+    """'intersteller' -> the files of 'Interstellar'. Only when one name is clearly the closest."""
+    want = _loose_key(file_key(query))
+    if len(want) < 6:
+        return []
+    close = []
+    for name in await suggest_names(query, 5):
+        have = _loose_key(file_key(name))
+        if re.findall(r"\d+", have) != re.findall(r"\d+", want):  # never jump to another part
+            continue
+        ratio = SequenceMatcher(None, want, have).ratio()
+        if ratio >= 0.85:
+            close.append((ratio, name))
+    close.sort(reverse=True)
+    if not close or (len(close) > 1 and close[0][0] - close[1][0] < 0.03):
+        return []
+    return (await _name_search(close[0][1]))[0]
+
+
+async def run_search(query: str):
+    """(results, fuzzy). Name search, then typo correction, then the year / season / quality /
+    language that was typed with the name ('money heist s02 720p hindi') narrows the files."""
+    results, fuzzy = await _name_search(query)
+    name = moviedb.clean_title(query)
+    if not results and name and norm(name) != norm(query):
+        results, fuzzy = await _name_search(name)
+    if not results and STRICT_SEARCH:
+        results = await _typo_search(name or query)
+        fuzzy = bool(results)
+
+    typed = query[len(name):] if query.startswith(name) else " ".join(query.split()[len(name.split()):])
+    year = moviedb.year_in(typed)
+    quality, langs, seasons = file_meta(typed)
+    checks = [
+        (year, lambda t: moviedb.year_in(t) in ("", year)),
+        (seasons, lambda t: seasons & file_meta(t)[2]),
+        (langs, lambda t: langs & file_meta(t)[1]),
+        (quality, lambda t: file_meta(t)[0] == quality),
+    ]
+    for i, (wanted, ok) in enumerate(checks):
+        if wanted and results:
+            kept = [r for r in results if ok(r[1])]
+            if kept:
+                results = kept
+            elif i == 0:  # asked for another year: show what there is, with the warning
+                fuzzy = True
+    return results, fuzzy
 
 
 async def suggest_names(query: str, limit: int = 3) -> list:
@@ -6518,7 +6577,7 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
             rows.append([btn(f"💬 {tr(lang, 'b_support')}", BLUE, url=f"https://t.me/{SUPPORT_USERNAME}")])
         rows.append([btn(f"❌ {tr(lang, 'b_close')}", RED, callback_data="close")])
         reply = await reply_with_poster(
-            target, info.get("poster") if info else None, not_found_text(query, lang, info, suggestions),
+            target, info, not_found_text(query, lang, info, suggestions),
             InlineKeyboardMarkup(rows), quote,
         )
         schedule_delete(reply, *delete_also)
@@ -6526,7 +6585,7 @@ async def deliver_results(client: Client, target: Message, user, lang: str, quer
 
     if not silent:
         spawn(hist_add(user.id, query))
-    reply = await reply_with_poster(target, info.get("poster") if info else None, text, kb, quote)
+    reply = await reply_with_poster(target, info, text, kb, quote)
     schedule_delete(reply, *delete_also)
     return reply
 
@@ -6967,8 +7026,6 @@ async def set_menu_commands():
 
 async def main():
     global BOT_USERNAME, DB_CHANNEL, _log_queue
-    from . import webserver
-    await webserver.start_if_needed()  # first, so Heroku sees the port in time
     await store.init()
     if hasattr(store, "notify"):
         store.notify = notify_admins  # tells admins when a MongoDB gets full

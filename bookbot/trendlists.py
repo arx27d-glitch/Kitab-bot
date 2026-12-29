@@ -99,6 +99,103 @@ async def poster_34(url: str):
 
 
 # ----------------------------------------------------------------------------
+# 1b) HORIZONTAL POSTER 16:9 (search results, info card, channel posts). No API key:
+#     Cinemeta's image host has a wide background and a title logo for every IMDb id.
+# ----------------------------------------------------------------------------
+METAHUB = "https://images.metahub.space"
+WIDE = (1280, 720)
+
+
+def _title_art(title: str):
+    """Title drawn as a picture, for films without a logo (Latin letters only)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    title = (title or "").upper().strip()
+    if not title or not title.isascii():
+        return None
+    font = ImageFont.load_default(size=96)
+    words, lines = title.split(), [""]
+    for word in words:
+        trial = f"{lines[-1]} {word}".strip()
+        if lines[-1] and font.getlength(trial) > 600:
+            lines.append(word)
+        else:
+            lines[-1] = trial
+    text = "\n".join(lines[:3])
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    box = probe.multiline_textbbox((0, 0), text, font=font, align="center", stroke_width=3)
+    art = Image.new("RGBA", (int(box[2] - box[0]) + 8, int(box[3] - box[1]) + 8))
+    ImageDraw.Draw(art).multiline_text((4 - box[0], 4 - box[1]), text, font=font, fill="white",
+                                       align="center", stroke_width=3, stroke_fill="black")
+    return art
+
+
+def _compose_wide(background, logo, poster, title: str) -> bytes:
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    w, h = WIDE
+    lanczos = getattr(Image, "Resampling", Image).LANCZOS
+    if background:
+        canvas = ImageOps.fit(Image.open(io.BytesIO(background)).convert("RGB"), WIDE, lanczos, centering=(0.5, 0.3))
+        # darken the right side so the title is readable
+        ramp = Image.linear_gradient("L").rotate(90).resize((w // 2, h)).point(lambda v: int(v * 0.65))
+        mask = Image.new("L", WIDE, 0)
+        mask.paste(ramp, (w // 2, 0))
+        canvas.paste((0, 0, 0), (0, 0), mask)
+        art = None
+        if logo:
+            try:
+                art = Image.open(io.BytesIO(logo)).convert("RGBA")
+                art = art.crop(art.getbbox() or (0, 0, *art.size))
+            except Exception:
+                art = None
+        art = art or _title_art(title)
+        if art:
+            art = ImageOps.contain(art, (500, 260), lanczos)
+            canvas.paste(art, (w - art.width - 50, 50), art)
+    else:  # no wide picture exists: the whole poster on a blurred copy of itself
+        front = Image.open(io.BytesIO(poster)).convert("RGB")
+        canvas = ImageOps.fit(front, WIDE, lanczos).filter(ImageFilter.GaussianBlur(28))
+        canvas = ImageEnhance.Brightness(canvas).enhance(0.45)
+        front = ImageOps.contain(front, (w - 80, h - 60), lanczos)
+        canvas.paste(front, ((w - front.width) // 2, (h - front.height) // 2))
+    out = io.BytesIO()
+    canvas.save(out, "JPEG", quality=92)
+    return out.getvalue()
+
+
+async def poster_wide(info: dict):
+    """A 1280x720 poster (BytesIO) for a lookup() result, or None when no picture could be loaded."""
+    info = info or {}
+    imdb, url, title = info.get("imdb_id") or "", info.get("poster") or "", info.get("title") or ""
+    key = f"wide|{imdb or url}"
+    data = _pcache.get(key)
+    if data is None:
+        async def get(address):
+            raw = await moviedb.fetch_image(address) if address else None
+            return raw.getvalue() if raw else None
+
+        background, logo = await asyncio.gather(
+            get(f"{METAHUB}/background/medium/{imdb}/img" if imdb else ""),
+            get(f"{METAHUB}/logo/medium/{imdb}/img" if imdb else ""),
+        )
+        poster = None if background else await get(url)
+        if not background and not poster:
+            return None
+        try:
+            data = await asyncio.to_thread(_compose_wide, background, logo, poster, title)
+        except Exception as e:
+            log.warning("Could not make the wide poster (%s: %s)", type(e).__name__, e)
+            return None
+        _pcache[key] = data
+        while len(_pcache) > 150:
+            _pcache.popitem(last=False)
+    buf = io.BytesIO(data)
+    buf.name = "poster.jpg"
+    return buf
+
+
+# ----------------------------------------------------------------------------
 # 2) SECTIONS
 # ----------------------------------------------------------------------------
 # key -> (kind, pool, wanted groups or "new" or None = all, how many titles)
