@@ -2,8 +2,9 @@
   "name": "MOVIE HUB Bot",
   "description": "Telegram movie/file search bot",
   "stack": "heroku-24",
-  "formation": { "worker": { "quantity": 1, "size": "basic" } },
+  "formation": { "web": { "quantity": 1, "size": "basic" } },
   "env": {
+    "WEBAPP_URL": { "description": "Heroku app ka https link (deploy ke baad)", "required": false },
     "API_ID": { "description": "my.telegram.org se" },
     "API_HASH": { "description": "my.telegram.org se" },
     "BOT_TOKEN": { "description": "@BotFather se" },

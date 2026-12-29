@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MOVIE HUB</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 110%,#8a050c,#000 65%);color:#fff;font-family:system-ui}
+main{width:min(84vw,340px);padding:36px 22px;text-align:center;border-radius:28px;background:#ffffff12;border:1px solid #ffffff26;backdrop-filter:blur(20px);box-shadow:0 30px 80px #000a}
+h1{margin:0 0 28px;color:#e50914;letter-spacing:2px}button{width:100%;padding:17px;border:0;border-radius:14px;background:#e50914;color:#fff;font-size:18px;font-weight:700;box-shadow:0 8px 30px #e5091470;transition:transform .12s}button:active{transform:scale(.95)}</style>
+<main><h1>MOVIE HUB</h1><button id="get">📥 Get File</button></main>
+<script>
+const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+get.onclick=()=>{let p=tg?.initDataUnsafe?.start_param||new URLSearchParams(location.search).get('start')||'go';
+if(!/^[\w-]{1,64}$/.test(p))p='go';
+const url='https://t.me/__BOT__?start='+p;tg?.HapticFeedback?.impactOccurred('medium');
+if(tg?.initData){tg.openTelegramLink(url);tg.close()}else location.href=url};
+</script>

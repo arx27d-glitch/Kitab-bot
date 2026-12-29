@@ -2506,6 +2506,14 @@ async def addadmin_cmd(client: Client, m: Message):
     ALL_ADMINS.add(uid)
     await save_admins()
     await set_menu_commands()
+    webapp_url = os.environ.get("WEBAPP_URL", "").strip().rstrip("/")
+    if webapp_url:
+        try:
+            from pyrogram.types import MenuButtonWebApp, WebAppInfo
+            await app.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Get File", web_app=WebAppInfo(url=webapp_url + "/app")))
+        except Exception as e:
+            log.warning("Mini app menu button not set (%s)", e)
     try:
         await client.send_message(
             uid, "🎉 <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /help to see the commands."
@@ -6959,6 +6967,8 @@ async def set_menu_commands():
 
 async def main():
     global BOT_USERNAME, DB_CHANNEL, _log_queue
+    from . import webserver
+    await webserver.start_if_needed()  # first, so Heroku sees the port in time
     await store.init()
     if hasattr(store, "notify"):
         store.notify = notify_admins  # tells admins when a MongoDB gets full
