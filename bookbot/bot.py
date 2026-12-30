@@ -2543,10 +2543,14 @@ def panel_view(user_id: int):
         [btn("📊 Stats", BLUE, callback_data="adm|stats"), btn("📝 Requests", BLUE, callback_data="rl|c|0")],
         [btn("📢 Channels", callback_data="adm|channels"), btn("💎 Premium", callback_data="adm|premiums")],
         [btn("🚫 Banned", callback_data="adm|banned"), btn("👑 Admins", callback_data="adm|admins")],
-        [btn("📣 Broadcast", GREEN, callback_data="adm|wait|bc"), btn("⚙️ Tools", callback_data="adm|tools")],
+        [btn("📣 Broadcast", GREEN, callback_data="adm|wait|bc"), btn("🔍 Tools", callback_data="adm|tools")],
+        [btn("⚙️ Settings", callback_data="adm|settings"), btn("✉️ Message a user", callback_data="adm|wait|sent")],
+        [btn("📢 Channel posts", BLUE, callback_data="adm|posts")],
         [btn("📖 All commands", callback_data="help"), btn("❌ Close", callback_data="close")],
     ]
     role = "Owner" if user_id in ADMINS else "Admin"
+    if user_id in ADMINS:
+        rows.insert(-1, [btn("🔱 Owner tools", RED, callback_data="adm|owner")])
     return f"⚙️ <b>Admin Panel</b>\n{LINE}\nYou are: <b>{role}</b>\nTap a button.", InlineKeyboardMarkup(rows)
 
 
@@ -2602,12 +2606,59 @@ def tools_view():
     return f"⚙️ <b>Tools</b>\n{LINE}\nTap a tool.", InlineKeyboardMarkup(rows)
 
 
+def settings_view():
+    rows = [
+        [btn("➕ Add channel", GREEN, callback_data="adm|wait|channel"), btn("🗑 Remove channel", callback_data="adm|chdel")],
+        [btn("📸 Set start image", callback_data="adm|wait|start"), btn("❌ Remove image", callback_data="adm|run|delstart")],
+        [btn("📝 Missing titles", callback_data="adm|run|trendmissing"), btn("⚡ Ping", callback_data="adm|run|ping")],
+        back_row(),
+    ]
+    return f"⚙️ <b>Settings</b>\n{LINE}\nTap a button.", InlineKeyboardMarkup(rows)
+
+
+def owner_view():
+    rows = [
+        [btn("📁 Delete files", RED, callback_data="adm|run|del"), btn("🔍 Duplicates", callback_data="adm|run|dups")],
+        [btn("📊 Database channel", callback_data="adm|run|dbset"), btn("➕ Change it", callback_data="adm|wait|db")],
+        [btn("💎 Emoji status", callback_data="adm|run|emoji"), btn("✅ Emoji test", callback_data="adm|run|emoji test")],
+        [btn("🔄 Reload emoji", callback_data="adm|run|emoji reload"), btn("📣 Emoji pack", callback_data="adm|run|aremojis")],
+        back_row(),
+    ]
+    return f"🔱 <b>Owner Tools</b>\n{LINE}\nOnly owners can use these.", InlineKeyboardMarkup(rows)
+
+
+POST_ASK = {
+    "latest": "Post the latest releases to the post channel?",
+    "trending": "Post the trending lists to the post channel now?",
+    "refresh": "Update all old posts to the current design?",
+}
+
+
+def posts_view():
+    rows = [
+        [btn("🎬 Post one movie", GREEN, callback_data="adm|wait|post")],
+        [btn("🔥 Latest", callback_data="adm|post|latest"), btn("📈 Trending", callback_data="adm|post|trending")],
+        [btn("🔄 Refresh old posts", callback_data="adm|post|refresh")],
+        back_row(),
+    ]
+    state = f"Channel: <code>{esc(POST_CHANNEL)}</code>" if POST_CHANNEL else "⚠️ <code>POST_CHANNEL</code> is not set."
+    return f"📢 <b>Channel Posts</b>\n{LINE}\n{state}", InlineKeyboardMarkup(rows)
+
+
+OWNER_RUNS = ("del", "dups", "dbset", "emoji", "aremojis")
+
+
 def as_command(cq: CallbackQuery, name: str):
     """A button tap made to look like the command, so the command handler can be used as it is."""
-    return SimpleNamespace(command=[name], from_user=cq.from_user, chat=cq.message.chat, reply=cq.message.reply)
+    return SimpleNamespace(command=name.split(), text="/" + name, from_user=cq.from_user, chat=cq.message.chat, reply=cq.message.reply)
 
 
 WAIT_TEXT = {
+    "post": "🎬 <b>Post one movie</b>\nSend the movie name. It is posted to the channel at once.",
+    "sent": "✉️ <b>Message a user</b>\nFirst: forward a message of that person, or send their @username or user ID.",
+    "channel": "➕ <b>Add channel</b>\nMake the bot admin there, then send its @username or ID. For a private channel you can add the invite link after a space.",
+    "start": "📸 <b>Start image</b>\nSend the photo.",
+    "db": "📊 <b>Database channel</b>\nMake the bot admin there, then send its @username or ID.",
     "admin": "➕ <b>Add Admin</b>\nForward a message of that person, or send their @username or user ID.",
     "ban": "🚫 <b>Ban a user</b>\nForward a message of that person, or send their @username or user ID.",
     "prem": "💎 <b>Give Premium</b>\nForward a message of that person, or send their @username or user ID.",
@@ -2623,7 +2674,8 @@ async def admin_panel_cb(client: Client, cq: CallbackQuery):
         return await cq.answer("Admins only", show_alert=True)
     p = cq.data.split("|")
     act, arg = p[1], p[2] if len(p) > 2 else ""
-    if (act in ("add", "ask", "del") or (act == "wait" and arg == "admin")) and uid not in ADMINS:
+    if (act in ("add", "ask", "del") or act == "owner" or (act == "wait" and arg in ("admin", "db"))
+            or (act == "run" and arg.split()[0] in OWNER_RUNS)) and uid not in ADMINS:
         return await cq.answer("Only the owner can do this", show_alert=True)
     _admin_wait.pop(uid, None)  # any other tap cancels a waiting input
 
@@ -2635,19 +2687,46 @@ async def admin_panel_cb(client: Client, cq: CallbackQuery):
     if act == "run":
         await cq.answer()
         m = as_command(cq, arg)
-        if arg == "index":
-            return await index_cmd(client, m)
-        if arg == "diag":
-            return await diag_cmd(client, m)
-        if arg == "logs":
-            return await logs_cmd(client, m)
-        return await topsearch_cmd(client, m)
+        runs = {
+            "index": index_cmd, "diag": diag_cmd, "logs": logs_cmd, "topsearch": topsearch_cmd,
+            "delstart": delstart_cmd, "trendmissing": trendmissing_cmd, "ping": ping_cmd,
+            "del": del_cmd, "dups": dups_cmd, "dbset": dbset_cmd, "emoji": emoji_cmd, "aremojis": aremojis_cmd,
+        }
+        return await runs[m.command[0]](client, m)
 
     toast = ""
     if act == "home":
         text, kb = panel_view(uid)
     elif act == "tools":
         text, kb = tools_view()
+    elif act == "posts":
+        text, kb = posts_view()
+    elif act == "post":
+        text = POST_ASK[arg]
+        kb = InlineKeyboardMarkup(
+            [[btn("✅ Yes", GREEN, callback_data=f"adm|dopost|{arg}"), btn("No", callback_data="adm|posts")]]
+        )
+    elif act == "dopost":
+        await cq.answer()
+        await edit(cq.message, *posts_view())  # removes the Yes button, so it can't be tapped twice
+        return await arpost_cmd(client, as_command(cq, f"arpost {arg}"))
+    elif act == "settings":
+        text, kb = settings_view()
+    elif act == "owner":
+        text, kb = owner_view()
+    elif act in ("chdel", "chask", "chrm"):
+        if act == "chask":
+            text = f"Remove the channel in slot <b>{int(arg)}</b>?"
+            kb = InlineKeyboardMarkup(
+                [[btn("Yes, remove", RED, callback_data=f"adm|chrm|{int(arg)}"), btn("No", callback_data="adm|chdel")]]
+            )
+        else:
+            if act == "chrm":
+                await delchannel_cmd(client, as_command(cq, f"delchannel {int(arg)}"))
+            chans = await get_force_channels()
+            rows = [[btn(f"🗑 {c['n']}. {c['ref']}", callback_data=f"adm|chask|{c['n']}")] for c in chans]
+            rows.append(back_row("adm|settings"))
+            text, kb = "🗑 <b>Remove channel</b>" + ("" if chans else "\nNo channels are set."), InlineKeyboardMarkup(rows)
     elif act == "wait":
         if cq.message.chat.id != uid:
             return await cq.answer("Open /admin in the private chat with me", show_alert=True)
@@ -2701,8 +2780,32 @@ async def admin_input(client: Client, m: Message):
     if kind == "bc":
         await ask_broadcast(m, user.id, m, None)
         raise StopPropagation
-    if kind == "admin" and user.id not in ADMINS:
+    if kind in ("admin", "db") and user.id not in ADMINS:
         return
+    done = InlineKeyboardMarkup([[btn("⬅️ Admin panel", callback_data="adm|home")]])
+    if kind.startswith("msg:"):
+        try:
+            await m.copy(int(kind[4:]))
+            result = "✅ Message sent."
+        except Exception as e:
+            result = f"❌ Could not send it: {esc(e)}"
+        await m.reply(result, reply_markup=done, quote=True)
+        raise StopPropagation
+    if kind == "post":
+        if not text:
+            await m.reply("⚠️ Send the movie name as text. Tap the button again.", reply_markup=done, quote=True)
+        else:
+            await arpost_cmd(client, SimpleNamespace(text=f"/arpost {text}", from_user=user, chat=m.chat, reply=m.reply))
+        raise StopPropagation
+    if kind in ("channel", "db", "start"):
+        if (kind == "start" and not m.photo) or (kind != "start" and not text):
+            await m.reply("⚠️ That is not what I need. Tap the button again.", reply_markup=done, quote=True)
+        elif kind == "start":
+            await setstart_cmd(client, m)
+        else:
+            name, handler = ("addchannel", addchannel_cmd) if kind == "channel" else ("dbset", dbset_cmd)
+            await handler(client, SimpleNamespace(command=[name, *text.split()], from_user=user, chat=m.chat, reply=m.reply))
+        raise StopPropagation
 
     origin = getattr(m, "forward_origin", None)
     sender = getattr(origin, "sender_user", None) or getattr(m, "forward_from", None)
@@ -2718,7 +2821,7 @@ async def admin_input(client: Client, m: Message):
         except Exception:
             pass
 
-    back = {"admin": "admins", "ban": "banned", "prem": "premiums"}[kind]
+    back = {"admin": "admins", "ban": "banned", "prem": "premiums", "sent": "home"}[kind]
     rows = [[btn("⬅️ Back", callback_data=f"adm|{back}")]]
     if not uid and forwarded:
         result = "⚠️ That person's account is hidden in forwards. Send their @username or user ID instead."
@@ -2726,6 +2829,9 @@ async def admin_input(client: Client, m: Message):
         result = "⚠️ I could not find that user. Send a correct @username or user ID."
     elif kind == "admin":
         result = await grant_admin(client, uid)
+    elif kind == "sent":
+        _admin_wait[user.id] = (f"msg:{uid}", time.time() + ADMIN_WAIT_SECONDS)
+        result = f"✉️ Now send the message or file for <code>{uid}</code>. It goes at once."
     elif kind == "ban":
         if uid in ALL_ADMINS:
             result = "ℹ️ Admins/owners can't be banned."
