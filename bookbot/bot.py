@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from html.parser import HTMLParser
 from yarl import URL
+from types import SimpleNamespace
+
 from pyrogram import Client, StopPropagation, enums, filters, idle, raw
 from pyrogram.errors import (
     FloodWait,
@@ -1173,6 +1175,7 @@ def help_text(is_admin: bool, is_owner: bool = False, lang: str = "en") -> str:
         text += (
             "\n👑 <b>Admin Commands</b>\n"
             + quote(
+                "/admin - admin panel with buttons\n"
                 "/stats - bot statistics\n"
                 "/broadcast - message everyone (reply to a message or add text)\n"
                 "/index - index new files (<code>/index full</code> = full scan)\n"
@@ -2490,41 +2493,35 @@ async def resolve_target(client: Client, m: Message):
     return None
 
 
-@app.on_message(filters.command("addadmin") & admin_place & owner_filter)
-async def addadmin_cmd(client: Client, m: Message):
-    uid = await resolve_target(client, m)
-    if not uid:
-        return await m.reply(
-            "👑 <b>Add Admin</b>\n"
-            + LINE
-            + "\n<code>/addadmin 123456789</code>\n"
-            "<code>/addadmin @username</code>\n"
-            "or <b>reply</b> to a user's message with <code>/addadmin</code>",
-            quote=True,
-        )
+# ---------- ADMIN PANEL (/admin): everything with buttons ----------
+_admin_wait: dict = {}  # admin id -> (what his next message is for, valid until)
+ADMIN_WAIT_SECONDS = 120
+
+
+async def grant_admin(client: Client, uid: int) -> str:
+    """Makes uid an admin. Returns the message for the owner."""
+    if uid <= 0:
+        return "⚠️ That is a group or channel ID. Send a person's user ID."
     if uid in ALL_ADMINS:
-        return await m.reply("ℹ️ This user is already an admin.", quote=True)
+        return "ℹ️ This user is already an admin."
     ALL_ADMINS.add(uid)
     await save_admins()
     await set_menu_commands()
     try:
         await client.send_message(
-            uid, "🎉 <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /help to see the commands."
+            uid, "🎉 <b>Congratulations!</b> You are now an <b>Admin</b> of this bot. Send /admin to open your panel."
         )
     except Exception:
-        pass
-    await m.reply(f"✅ <b>Admin Added</b>\n{LINE}\n🆔 ID: <code>{uid}</code>", quote=True)
+        return f"✅ <b>Admin Added</b> <code>{uid}</code>\n⚠️ I could not message them. Ask them to send /start to the bot."
+    return f"✅ <b>Admin Added</b> <code>{uid}</code>"
 
 
-@app.on_message(filters.command("deladmin") & admin_place & owner_filter)
-async def deladmin_cmd(client: Client, m: Message):
-    uid = await resolve_target(client, m)
-    if not uid:
-        return await m.reply("Usage: <code>/deladmin 123456789</code> or reply to the user.", quote=True)
+async def revoke_admin(client: Client, uid: int) -> str:
+    """Removes an admin added with /addadmin or the panel. Returns the message for the owner."""
     if uid in ADMINS:
-        return await m.reply("ℹ️ Owners (set in env ADMINS) can't be removed.", quote=True)
+        return "ℹ️ Owners (set in env ADMINS) can't be removed."
     if uid not in ALL_ADMINS:
-        return await m.reply("ℹ️ This user is not an admin.", quote=True)
+        return "ℹ️ This user is not an admin."
     ALL_ADMINS.discard(uid)
     await save_admins()
     try:
@@ -2534,7 +2531,237 @@ async def deladmin_cmd(client: Client, m: Message):
         )
     except Exception:
         pass
-    await m.reply(f"❌ <b>Admin Removed</b>\n{LINE}\n🆔 ID: <code>{uid}</code>", quote=True)
+    return f"❌ <b>Admin Removed</b> <code>{uid}</code>"
+
+
+def back_row(to: str = "adm|home") -> list:
+    return [InlineKeyboardButton("⬅️ Back", callback_data=to)]
+
+
+def panel_view(user_id: int):
+    rows = [
+        [btn("📊 Stats", BLUE, callback_data="adm|stats"), btn("📝 Requests", BLUE, callback_data="rl|c|0")],
+        [btn("📢 Channels", callback_data="adm|channels"), btn("💎 Premium", callback_data="adm|premiums")],
+        [btn("🚫 Banned", callback_data="adm|banned"), btn("👑 Admins", callback_data="adm|admins")],
+        [btn("📣 Broadcast", GREEN, callback_data="adm|wait|bc"), btn("⚙️ Tools", callback_data="adm|tools")],
+        [btn("📖 All commands", callback_data="help"), btn("❌ Close", callback_data="close")],
+    ]
+    role = "Owner" if user_id in ADMINS else "Admin"
+    return f"⚙️ <b>Admin Panel</b>\n{LINE}\nYou are: <b>{role}</b>\nTap a button.", InlineKeyboardMarkup(rows)
+
+
+async def admins_view(client: Client, viewer: int):
+    lines, rows = [], []
+    for a in sorted(ALL_ADMINS, key=lambda x: (x not in ADMINS, x)):
+        try:
+            name = (await client.get_users(a)).first_name or str(a)
+        except Exception:
+            name = str(a)
+        role = "🔱 Owner" if a in ADMINS else "👑 Admin"
+        lines.append(f"{role}  {esc(name)}  <code>{a}</code>")
+        if viewer in ADMINS and a not in ADMINS:
+            rows.append([btn(f"🗑 Remove {name[:30]}", RED, callback_data=f"adm|ask|{a}")])
+    if viewer in ADMINS:
+        rows.append([btn("➕ Add admin", GREEN, callback_data="adm|add")])
+    rows.append(back_row())
+    return "👑 <b>Admins</b>\n" + LINE + "\n" + quote("\n".join(lines)), InlineKeyboardMarkup(rows)
+
+
+@app.on_message(filters.command("admin") & filters.private & admin_filter)
+@safe
+async def admin_panel_cmd(_, m: Message):
+    text, kb = panel_view(m.from_user.id)
+    await m.reply(text, reply_markup=kb, quote=True)
+
+
+def people_view(kind: str):
+    """(text, keyboard) of the banned or premium list, with buttons."""
+    now = time.time()
+    if kind == "banned":
+        ids = sorted(BANNED)
+        title, lines = "🚫 <b>Banned Users</b>", [f"<code>{u}</code>" for u in ids[:20]]
+        rows = [[btn(f"✅ Unban {u}", callback_data=f"adm|unban|{u}")] for u in ids[:20]]
+        rows.append([btn("➕ Ban a user", RED, callback_data="adm|wait|ban")])
+    else:
+        ids = sorted((u for u, t in PREMIUM.items() if t > now), key=lambda u: PREMIUM[u])
+        title = "💎 <b>Premium Users</b>"
+        lines = [f"<code>{u}</code> ┃ until {fmt_date(PREMIUM[u])}" for u in ids[:20]]
+        rows = [[btn(f"🗑 Remove {u}", RED, callback_data=f"adm|askprem|{u}")] for u in ids[:20]]
+        rows.append([btn("➕ Give premium", GREEN, callback_data="adm|wait|prem")])
+    rows.append(back_row())
+    more = "\n(first 20 shown)" if len(ids) > 20 else ""
+    return f"{title} ({len(ids)})\n{LINE}\n" + quote("\n".join(lines) or "none") + more, InlineKeyboardMarkup(rows)
+
+
+def tools_view():
+    rows = [
+        [btn("🔄 Index new files", BLUE, callback_data="adm|run|index"), btn("🔍 Diagnose", callback_data="adm|run|diag")],
+        [btn("📜 Logs", callback_data="adm|run|logs"), btn("📈 Top searches", callback_data="adm|run|topsearch")],
+        back_row(),
+    ]
+    return f"⚙️ <b>Tools</b>\n{LINE}\nTap a tool.", InlineKeyboardMarkup(rows)
+
+
+def as_command(cq: CallbackQuery, name: str):
+    """A button tap made to look like the command, so the command handler can be used as it is."""
+    return SimpleNamespace(command=[name], from_user=cq.from_user, chat=cq.message.chat, reply=cq.message.reply)
+
+
+WAIT_TEXT = {
+    "admin": "➕ <b>Add Admin</b>\nForward a message of that person, or send their @username or user ID.",
+    "ban": "🚫 <b>Ban a user</b>\nForward a message of that person, or send their @username or user ID.",
+    "prem": "💎 <b>Give Premium</b>\nForward a message of that person, or send their @username or user ID.",
+    "bc": "📣 <b>Broadcast</b>\nSend or forward the message for all users. You can check it before it goes.",
+}
+
+
+@app.on_callback_query(filters.regex(r"^adm\|"))
+@safe
+async def admin_panel_cb(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    if uid not in ALL_ADMINS:
+        return await cq.answer("Admins only", show_alert=True)
+    p = cq.data.split("|")
+    act, arg = p[1], p[2] if len(p) > 2 else ""
+    if (act in ("add", "ask", "del") or (act == "wait" and arg == "admin")) and uid not in ADMINS:
+        return await cq.answer("Only the owner can do this", show_alert=True)
+    _admin_wait.pop(uid, None)  # any other tap cancels a waiting input
+
+    if act in ("stats", "channels"):  # same reports as the commands
+        await cq.answer()
+        if act == "channels":
+            return await channels_cmd(client, cq.message)
+        return await stats_cmd(client, cq.message)
+    if act == "run":
+        await cq.answer()
+        m = as_command(cq, arg)
+        if arg == "index":
+            return await index_cmd(client, m)
+        if arg == "diag":
+            return await diag_cmd(client, m)
+        if arg == "logs":
+            return await logs_cmd(client, m)
+        return await topsearch_cmd(client, m)
+
+    toast = ""
+    if act == "home":
+        text, kb = panel_view(uid)
+    elif act == "tools":
+        text, kb = tools_view()
+    elif act == "wait":
+        if cq.message.chat.id != uid:
+            return await cq.answer("Open /admin in the private chat with me", show_alert=True)
+        _admin_wait[uid] = (arg, time.time() + ADMIN_WAIT_SECONDS)
+        text = f"{WAIT_TEXT[arg]}\n{LINE}\nI wait 2 minutes."
+        kb = InlineKeyboardMarkup([[btn("❌ Cancel", callback_data="adm|home")]])
+    elif act == "ask":
+        text = f"Remove admin <code>{int(arg)}</code>?"
+        kb = InlineKeyboardMarkup(
+            [[btn("Yes, remove", RED, callback_data=f"adm|del|{int(arg)}"), btn("No", callback_data="adm|admins")]]
+        )
+    elif act == "askprem":
+        text = f"Remove premium of <code>{int(arg)}</code>?"
+        kb = InlineKeyboardMarkup(
+            [[btn("Yes, remove", RED, callback_data=f"adm|unprem|{int(arg)}"), btn("No", callback_data="adm|premiums")]]
+        )
+    elif act == "days":
+        toast = "Premium added"
+        await give_premium(client, int(arg), int(p[3]), cq.from_user)
+        text, kb = people_view("premium")
+    elif act in ("banned", "unban"):
+        if act == "unban":
+            BANNED.discard(int(arg))
+            await save_banned()
+            toast = "Unbanned"
+        text, kb = people_view("banned")
+    elif act in ("premiums", "unprem"):
+        if act == "unprem":
+            PREMIUM.pop(int(arg), None)
+            await save_premium()
+            toast = "Premium removed"
+        text, kb = people_view("premium")
+    else:
+        if act == "del":
+            toast = re.sub(r"<[^>]+>", "", await revoke_admin(client, int(arg)))
+        text, kb = await admins_view(client, uid)
+    await cq.answer(toast)
+    await edit(cq.message, text, kb)
+
+
+# group -4: runs before the other private message handlers, only while an admin is giving input
+@app.on_message(filters.private & ~filters.service, group=-4)
+async def admin_input(client: Client, m: Message):
+    user = m.from_user
+    if not user or user.id not in ALL_ADMINS or user.id not in _admin_wait:
+        return
+    kind, until = _admin_wait.pop(user.id)
+    text = (m.text or "").strip()
+    if time.time() > until or text.startswith("/"):
+        return  # too late or a command: handle it normally
+    if kind == "bc":
+        await ask_broadcast(m, user.id, m, None)
+        raise StopPropagation
+    if kind == "admin" and user.id not in ADMINS:
+        return
+
+    origin = getattr(m, "forward_origin", None)
+    sender = getattr(origin, "sender_user", None) or getattr(m, "forward_from", None)
+    forwarded = bool(origin or getattr(m, "forward_date", None) or sender)
+    uid = 0
+    if sender:
+        uid = sender.id
+    elif not forwarded and re.fullmatch(r"\d{5,15}", text):
+        uid = int(text)
+    elif not forwarded and re.fullmatch(r"@\w{4,32}", text):
+        try:
+            uid = (await client.get_users(text[1:])).id
+        except Exception:
+            pass
+
+    back = {"admin": "admins", "ban": "banned", "prem": "premiums"}[kind]
+    rows = [[btn("⬅️ Back", callback_data=f"adm|{back}")]]
+    if not uid and forwarded:
+        result = "⚠️ That person's account is hidden in forwards. Send their @username or user ID instead."
+    elif not uid:
+        result = "⚠️ I could not find that user. Send a correct @username or user ID."
+    elif kind == "admin":
+        result = await grant_admin(client, uid)
+    elif kind == "ban":
+        if uid in ALL_ADMINS:
+            result = "ℹ️ Admins/owners can't be banned."
+        else:
+            BANNED.add(uid)
+            await save_banned()
+            result = f"🚫 <b>Banned</b> <code>{uid}</code>"
+            group_text(AUTO_GROUP, f"🚫 <b>User Banned</b>\n{LINE}\n🆔 ID: <code>{uid}</code>\n👑 By: {user.mention}")
+    else:
+        result = f"💎 For how many days? <code>{uid}</code>"
+        rows.insert(0, [btn(f"{d} days", GREEN, callback_data=f"adm|days|{uid}|{d}") for d in (7, 30, 90, 365)])
+    await m.reply(result, reply_markup=InlineKeyboardMarkup(rows), quote=True)
+    raise StopPropagation
+
+
+@app.on_message(filters.command("addadmin") & admin_place & owner_filter)
+async def addadmin_cmd(client: Client, m: Message):
+    uid = await resolve_target(client, m)
+    if not uid:
+        return await m.reply(
+            "👑 <b>Add Admin</b>\n"
+            + LINE
+            + "\nEasiest: send /admin → Admins → Add admin.\n"
+            "Or <code>/addadmin @username</code>, <code>/addadmin 123456789</code>, "
+            "or <b>reply</b> to a user's message with <code>/addadmin</code>",
+            quote=True,
+        )
+    await m.reply(await grant_admin(client, uid), quote=True)
+
+
+@app.on_message(filters.command("deladmin") & admin_place & owner_filter)
+async def deladmin_cmd(client: Client, m: Message):
+    uid = await resolve_target(client, m)
+    if not uid:
+        return await m.reply("Usage: <code>/deladmin 123456789</code> or reply to the user.", quote=True)
+    await m.reply(await revoke_admin(client, uid), quote=True)
 
 
 @app.on_message(filters.command("admins") & admin_place & admin_filter)
@@ -2578,6 +2805,55 @@ async def broadcast_cmd(client: Client, m: Message):
             quote=True,
         )
 
+    await ask_broadcast(m, m.from_user.id, src, text)
+
+
+_broadcasts: dict = {}  # admin id -> (message to copy or None, text) waiting for "Send"
+_bc_running: set = set()  # admin ids whose broadcast is being sent
+_bc_stop: set = set()
+
+
+async def ask_broadcast(m: Message, admin_id: int, src, text):
+    _broadcasts[admin_id] = (src, text)
+    total = len(await store.all_user_ids())
+    what = "the replied / sent message" if src else esc(text[:500])
+    kb = InlineKeyboardMarkup(
+        [[btn("✅ Send", GREEN, callback_data="bc|go"), btn("❌ Cancel", RED, callback_data="bc|no")]]
+    )
+    await m.reply(f"📣 <b>Send to {total} users?</b>\n{LINE}\n{what}", reply_markup=kb, quote=True)
+
+
+@app.on_callback_query(filters.regex(r"^bc\|"))
+@safe
+async def broadcast_cb(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    if uid not in ALL_ADMINS:
+        return await cq.answer("Admins only", show_alert=True)
+    act = cq.data.split("|")[1]
+    if act == "stop":
+        if _bc_running:
+            _bc_stop.update(_bc_running)
+        return await cq.answer("Stopping...")
+    draft = _broadcasts.get(uid)
+    if act == "no" or not draft:
+        _broadcasts.pop(uid, None)
+        await cq.answer()
+        return await edit(cq.message, "❌ Broadcast cancelled." if act == "no" else "⚠️ Expired. Start it again.")
+    if _bc_running:
+        return await cq.answer("Another broadcast is running", show_alert=True)
+    _broadcasts.pop(uid)
+    _bc_running.add(uid)
+    try:
+        await cq.answer("Started")
+        await run_broadcast(client, cq.message, uid, *draft)
+    finally:
+        _bc_running.discard(uid)
+        _bc_stop.discard(uid)
+
+
+async def run_broadcast(client: Client, status: Message, admin_id: int, src, text):
+    stop_kb = InlineKeyboardMarkup([[btn("🚫 Stop", RED, callback_data="bc|stop")]])
+
     async def send_one(uid: int):
         if src:
             await src.copy(uid)
@@ -2586,11 +2862,13 @@ async def broadcast_cmd(client: Client, m: Message):
 
     user_ids = await store.all_user_ids()
     total = len(user_ids)
-    status = await m.reply(f"📣 Starting broadcast... <b>{total}</b> users", quote=True)
+    await status.edit_text(f"📣 Starting broadcast... <b>{total}</b> users", reply_markup=stop_kb)
     ok = blocked = fail = 0
     last_edit = time.time()
 
     for i, uid in enumerate(user_ids, 1):
+        if admin_id in _bc_stop:
+            break
         try:
             try:
                 await send_one(uid)
@@ -2609,14 +2887,15 @@ async def broadcast_cmd(client: Client, m: Message):
             last_edit = time.time()
             try:
                 await status.edit_text(
-                    f"📣 Broadcast in progress...\n{progress_bar(i, total)} <b>{i}/{total}</b>"
+                    f"📣 Broadcast in progress...\n{progress_bar(i, total)} <b>{i}/{total}</b>",
+                    reply_markup=stop_kb,
                 )
             except Exception:
                 pass
         await asyncio.sleep(0.05)
 
     await status.edit_text(
-        "✅ <b>Broadcast Complete</b>\n"
+        ("🚫 <b>Broadcast Stopped</b>\n" if admin_id in _bc_stop else "✅ <b>Broadcast Complete</b>\n")
         + LINE
         + "\n"
         + quote(
@@ -3449,6 +3728,10 @@ async def addpremium_cmd(client: Client, m: Message):
             + LINE,
             quote=True,
         )
+    await m.reply(await give_premium(client, uid, days, m.from_user), quote=True)
+
+
+async def give_premium(client: Client, uid: int, days: int, by) -> str:
     PREMIUM[uid] = max(PREMIUM.get(uid, 0), time.time()) + days * 86400
     await save_premium()
     until = fmt_date(PREMIUM[uid])
@@ -3463,18 +3746,17 @@ async def addpremium_cmd(client: Client, m: Message):
         )
     except Exception:
         told = "⚠️ could not message the user (he must press /start first)"
-    await m.reply(
-        f"💎 <b>Premium Added</b>\n{LINE}\n"
-        + quote(f"🆔 <b>ID</b> : <code>{uid}</code>\n📅 <b>Until</b> : <b>{until}</b> (+{days} days)\n{told}"),
-        quote=True,
-    )
     group_text(
         AUTO_GROUP,
         f"💎 <b>Premium Added</b>\n{LINE}\n"
         + quote(
             f"🆔 <b>ID</b> : <code>{uid}</code>\n📅 <b>Until</b> : {until}\n"
-            f"👑 <b>By</b> : {m.from_user.mention}\n🕒 <b>Time</b> : {now_ist()}"
+            f"👑 <b>By</b> : {by.mention}\n🕒 <b>Time</b> : {now_ist()}"
         ),
+    )
+    return (
+        f"💎 <b>Premium Added</b>\n{LINE}\n"
+        + quote(f"🆔 <b>ID</b> : <code>{uid}</code>\n📅 <b>Until</b> : <b>{until}</b> (+{days} days)\n{told}")
     )
 
 
@@ -6981,6 +7263,7 @@ async def set_menu_commands():
         BotCommand("myrequests", "My pending requests"),
     ]
     admin_cmds = user_cmds + [
+        BotCommand("admin", "Admin panel (buttons)"),
         BotCommand("stats", "Bot statistics"),
         BotCommand("broadcast", "Message everyone"),
         BotCommand("index", "Index the DB channel"),
