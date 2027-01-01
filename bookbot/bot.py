@@ -2634,11 +2634,13 @@ POST_ASK = {
 }
 
 
-def posts_view():
+def posts_view(auto: str = "on"):
     rows = [
         [btn("🎬 Post one movie", GREEN, callback_data="adm|wait|post")],
         [btn("🔥 Latest", callback_data="adm|post|latest"), btn("📈 Trending", callback_data="adm|post|trending")],
         [btn("🔄 Refresh old posts", callback_data="adm|post|refresh")],
+        [btn(f"⏯ Auto post: {auto.upper()}", callback_data="adm|auto")],
+        [btn("✏️ Footer", callback_data="adm|wait|footer"), btn("🗑 Delete post", RED, callback_data="adm|wait|unpost")],
         back_row(),
     ]
     state = f"Channel: <code>{esc(POST_CHANNEL)}</code>" if POST_CHANNEL else "⚠️ <code>POST_CHANNEL</code> is not set."
@@ -2654,7 +2656,9 @@ def as_command(cq: CallbackQuery, name: str):
 
 
 WAIT_TEXT = {
-    "post": "🎬 <b>Post one movie</b>\nSend the movie name. It is posted to the channel at once.",
+    "post": "🎬 <b>Post one movie</b>\nSend the movie name. You see a preview first.",
+    "footer": "✏️ <b>Post footer</b>\nSend the text or link for the end of every new post (max 150 characters). Send - to remove it.",
+    "unpost": "🗑 <b>Delete post</b>\nSend the exact movie or series name.",
     "sent": "✉️ <b>Message a user</b>\nFirst: forward a message of that person, or send their @username or user ID.",
     "channel": "➕ <b>Add channel</b>\nMake the bot admin there, then send its @username or ID. For a private channel you can add the invite link after a space.",
     "start": "📸 <b>Start image</b>\nSend the photo.",
@@ -2700,7 +2704,12 @@ async def admin_panel_cb(client: Client, cq: CallbackQuery):
     elif act == "tools":
         text, kb = tools_view()
     elif act == "posts":
-        text, kb = posts_view()
+        text, kb = posts_view(await store.get_meta("post_auto", "on"))
+    elif act == "auto":
+        new = "off" if await store.get_meta("post_auto", "on") != "off" else "on"
+        await store.set_meta("post_auto", new)
+        toast = f"Auto post {new.upper()}"
+        text, kb = posts_view(new)
     elif act == "post":
         text = POST_ASK[arg]
         kb = InlineKeyboardMarkup(
@@ -2708,7 +2717,7 @@ async def admin_panel_cb(client: Client, cq: CallbackQuery):
         )
     elif act == "dopost":
         await cq.answer()
-        await edit(cq.message, *posts_view())  # removes the Yes button, so it can't be tapped twice
+        await edit(cq.message, *posts_view(await store.get_meta("post_auto", "on")))  # removes the Yes button, so it can't be tapped twice
         return await arpost_cmd(client, as_command(cq, f"arpost {arg}"))
     elif act == "settings":
         text, kb = settings_view()
@@ -2789,6 +2798,22 @@ async def admin_input(client: Client, m: Message):
             result = "✅ Message sent."
         except Exception as e:
             result = f"❌ Could not send it: {esc(e)}"
+        await m.reply(result, reply_markup=done, quote=True)
+        raise StopPropagation
+    if kind == "footer":
+        if not text or len(text) > 150:
+            result = "⚠️ Send text up to 150 characters. Tap the button again."
+        else:
+            await store.set_meta("post_footer", "" if text == "-" else text)
+            result = "✅ Footer saved."
+        await m.reply(result, reply_markup=done, quote=True)
+        raise StopPropagation
+    if kind == "unpost":
+        if not text or not POST_CHANNEL:
+            result = "⚠️ Send the name as text (POST_CHANNEL must be set)."
+        else:
+            count, failed = await poster.delete_posts(client, store, parse_chat(POST_CHANNEL), text)
+            result = f"🗑 Deleted posts: {count}" + (f"\n⚠️ Failed: {failed}" if failed else "")
         await m.reply(result, reply_markup=done, quote=True)
         raise StopPropagation
     if kind == "post":
@@ -5621,6 +5646,38 @@ async def arpost_latest_items(year: int, dates: dict) -> dict:
     return found
 
 
+_previews: dict = {}  # token -> (title, year)
+
+
+@app.on_callback_query(filters.regex(r"^pa\|(ok|no)\|"))
+@safe
+async def preview_cb(client: Client, cq: CallbackQuery):
+    if cq.from_user.id not in ALL_ADMINS:
+        return await cq.answer("Admins only", show_alert=True)
+    _tag, choice, token = cq.data.split("|")
+    item = _previews.pop(token, None)  # double tap se do post nahi
+    if not item:
+        return await cq.answer("This preview has expired", show_alert=True)
+    await cq.answer()
+    if choice == "no":
+        return await cq.message.edit_text("❌ Cancelled.")
+    result = await poster.post_now(client, store, parse_chat(POST_CHANNEL), item[0], item[1],
+                                   lambda t: search_text(t, "").split(), BOT_USERNAME)
+    await cq.message.edit_text("✅ Posted." if result else "❌ File not found.")
+
+
+@app.on_callback_query(filters.regex(r"^pv\|[ud]$"))
+@safe
+async def post_vote_cb(client: Client, cq: CallbackQuery):
+    votes = await poster.vote(store, cq.message.id, cq.from_user.id, cq.data[-1])
+    await cq.answer("Thanks!")
+    rows = cq.message.reply_markup.inline_keyboard[:-1] + [poster.vote_row(votes)]
+    try:
+        await cq.message.edit_reply_markup(InlineKeyboardMarkup(rows))
+    except Exception:
+        pass  # same vote again
+
+
 @app.on_message(filters.command("arpost") & admin_place & admin_filter)
 @safe
 async def arpost_cmd(client: Client, m: Message):
@@ -5665,6 +5722,19 @@ async def arpost_cmd(client: Client, m: Message):
             items = exact or dict(list(items.items())[:5])
         done = {"new": 0, "updated": 0}
         failed = 0
+        if not latest and items:  # ek movie: pehle preview
+            shown = 0
+            for key, title in items.items():
+                words_of = lambda t: search_text(t, "").split()
+                if not await poster.post_now(client, store, parse_chat(POST_CHANNEL), title, year,
+                                             words_of, BOT_USERNAME, preview=m.chat.id):
+                    continue
+                token = f"{time.time_ns():x}"
+                _previews[token] = (title, year)
+                await client.send_message(m.chat.id, "👆 Preview. Post this to the channel?", reply_markup=InlineKeyboardMarkup(
+                    [[btn("✅ Send", GREEN, callback_data=f"pa|ok|{token}"), btn("❌ Cancel", callback_data=f"pa|no|{token}")]]))
+                shown += 1
+            return await status.edit_text(f"👀 Previews: {shown}" if shown else "❌ No matching file found in the bot.")
         # purani release pehle, sabse nayi aakhir mein (channel ke sabse neeche)
         for key, title in sorted(items.items(), key=lambda kv: (dates.get(kv[0], (0, 0)), kv[1].lower())):
             try:
@@ -7451,6 +7521,8 @@ async def main():
     spawn(pe_loop())
     spawn(pe_autoload())
     spawn(ty_loop())
+    if POST_CHANNEL:
+        await poster.resume(app, store, parse_chat(POST_CHANNEL), lambda t: search_text(t, "").split(), BOT_USERNAME)
     if POST_CHANNEL and TREND_HOUR >= 0:
         spawn(trending.loop(app, store, parse_chat(POST_CHANNEL), trending_items,
                             BOT_USERNAME, TREND_HOUR))
