@@ -1,0 +1,6 @@
+2027-01-02 17:33:17,940 | WARNING | bookbot | MONGO_URI is not set, using SQLite. On Heroku/Railway/Render the data may be lost after a restart. Provide MONGO_URI for permanent data.
+2027-01-02 17:33:17,954 | WARNING | bookbot | Premium emoji: text hook not installed (No module named 'pyrogram.parser'; 'pyrogram' is not a package)
+2027-01-02 17:33:17,955 | WARNING | bookbot | Premium emoji: button hook not installed (Attempting to set unsupported magic method '__init__'.)
+2027-01-02 17:37:54,635 | WARNING | bookbot | MONGO_URI is not set, using SQLite. On Heroku/Railway/Render the data may be lost after a restart. Provide MONGO_URI for permanent data.
+2027-01-02 17:37:54,649 | WARNING | bookbot | Premium emoji: text hook not installed (No module named 'pyrogram.parser'; 'pyrogram' is not a package)
+2027-01-02 17:37:54,649 | WARNING | bookbot | Premium emoji: button hook not installed (Attempting to set unsupported magic method '__init__'.)

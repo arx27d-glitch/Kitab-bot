@@ -5,13 +5,13 @@ import html
 import json
 import logging
 import re
-from datetime import date
-from urllib.parse import quote
 
 from pyrogram.errors import FloodWait, MessageNotModified
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from pyrogram.types import InputMediaPhoto
 
 from . import moviedb, trendlists
+from .episodes import BULK, EP, ep_label, episodes_in, recent_episodes
+from .post_buttons import keyboard
 from .quality import LANG_NAMES, LANG_ORDER, ORDER, detect_languages, detect_quality, detect_seasons
 
 log = logging.getLogger(__name__)
@@ -37,47 +37,6 @@ def read_link(payload: str) -> str:
         return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore").strip()[:100]
     except ValueError:
         return ""
-
-
-_EP = re.compile(r"(?<![a-z0-9])s\d{1,2}[\s._-]?e(\d{1,3})(?:\s?(?:-|to)\s?e(\d{1,3}))?(?!\d)", re.I)
-_EP_WORD = re.compile(r"(?<![a-z0-9])(?:episode|ep|e)[\s._-]?(\d{1,3})(?!\d)", re.I)
-RECENT_DAYS = 21  # itne din ke andar aaya episode = "abhi release ho raha hai"
-BULK = 2          # ek saath is se zyada episode = ek hi post
-
-
-def episodes_in(text: str) -> set:
-    found = set()
-    for a, b in _EP.findall(text or ""):
-        found.update(range(int(a), int(b or a) + 1))
-    return found or {int(n) for n in _EP_WORD.findall(text or "")}
-
-
-def ep_label(eps) -> str:
-    nums, runs = sorted(eps), []
-    for n in nums:
-        if runs and n == runs[-1][1] + 1:
-            runs[-1][1] = n
-        else:
-            runs.append([n, n])
-    return ", ".join(f"E{a:02d}" if a == b else f"E{a:02d}–E{b:02d}" for a, b in runs)
-
-
-async def recent_episodes(base: str, season: str, eps: set) -> set:
-    """TVmaze ke air date se: in mein se kaun se episode abhi-abhi release hue hain."""
-    try:
-        show = await moviedb._get_json(f"{moviedb.TVMAZE}/singlesearch/shows",
-                                       params={"q": base, "embed": "episodes"}, timeout=10.0)
-        if moviedb.title_key(show["name"]) != moviedb.title_key(base):
-            return set()
-        recent = set()
-        for e in show["_embedded"]["episodes"]:
-            if str(e.get("season")) == season and e.get("number") in eps and e.get("airdate"):
-                if -1 <= (date.today() - date.fromisoformat(e["airdate"])).days <= RECENT_DAYS:
-                    recent.add(e["number"])
-        return recent
-    except Exception as e:  # pata na chale to normal (ek) post
-        log.info("Air date not found for %s (%s)", base, e)
-        return set()
 
 
 def queue(app, store, channel, name: str, words_of, bot: str = ""):
@@ -134,40 +93,12 @@ async def _later(app, store, channel, key, job, words_of, bot):
         log.warning("Poster post failed for %s (%s: %s)", base, type(e).__name__, e)
 
 
-def keyboard(bot: str, base: str, query: str, qualities, trailer: str, votes: dict):
-    if not bot:
-        return None
-    link = make_link(bot, query)
-    rows = [[InlineKeyboardButton("📥 Download Now", url=link)]]
-    buttons = [InlineKeyboardButton(q, url=make_link(bot, f"{query} {q}")) for q in sorted(qualities, key=ORDER.index)]
-    rows += [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
-    trailer = trailer or "https://www.youtube.com/results?search_query=" + quote(f"{base} trailer")
-    share = f"https://t.me/share/url?url={quote(link, safe='')}&text={quote(base)}"
-    rows.append([InlineKeyboardButton("🎞 Trailer", url=trailer), InlineKeyboardButton("📤 Share", url=share)])
-    rows.append(vote_row(votes))
-    return InlineKeyboardMarkup(rows)
-
-
-def vote_row(votes: dict):
-    v = list(votes.values())
-    return [InlineKeyboardButton(f"👍 {v.count('u')}", callback_data="pv|u"),
-            InlineKeyboardButton(f"👎 {v.count('d')}", callback_data="pv|d")]
-
-
-_vote_lock = asyncio.Lock()
-
-
-async def vote(store, msg_id: int, user_id: int, choice: str) -> dict:
-    async with _vote_lock:
-        votes = json.loads(await store.get_meta(f"pv:{msg_id}") or "{}")
-        votes[str(user_id)] = choice
-        await store.set_meta(f"pv:{msg_id}", json.dumps(votes))
-    return votes
-
-
 async def delete_posts(app, store, channel, name: str):
     """Is naam ki sab posts channel se hatao. Return: (deleted, failed)."""
     want, done, failed = moviedb.title_key(name), 0, 0
+    for key in [k for k in _timers if k.split("|")[0] == want]:  # ruki hui post bhi cancel
+        _timers.pop(key)[0].cancel()
+        await store.set_meta(f"pq:{key}", "")
     async with _lock:
         for prefix in ("post:", "epost:"):
             for meta_key in await store.meta_keys(prefix):
@@ -211,7 +142,7 @@ async def _publish(app, store, channel, key, base, year, words_of, bot, repost=F
         file_eps = episodes_in(f"{title} {row.get('file_name') or ''}") if season else set()
         if episode is not None and episode not in file_eps:
             continue
-        marked = marked or bool(_EP.search(f"{title} {row.get('file_name') or ''}"))
+        marked = marked or bool(EP.search(f"{title} {row.get('file_name') or ''}"))
         eps |= file_eps
         found = True
         q = detect_quality(title) or detect_quality(text)
@@ -259,7 +190,7 @@ async def _publish(app, store, channel, key, base, year, words_of, bot, repost=F
     if episode is not None and marked:
         query = f"{base} S{int(season):02d}E{episode:02d}"
     votes = json.loads(await store.get_meta(f"pv:{msg_id}") or "{}") if msg_id and not repost else {}
-    kb = keyboard(bot, base, query, qualities, info.get("trailer"), votes)
+    kb = keyboard(make_link, bot, base, query, qualities, info.get("trailer"), votes)
     target = preview or channel
 
     if msg_id and not repost:  # pehle se post hai: usi ko update karo

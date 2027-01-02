@@ -20,7 +20,16 @@ Movie/Series ka **naam** bhejo, bot file dhoond kar bhej deta hai. Poster, ratin
 ```
 start.py          bot yahin se chalta hai
 bookbot/          saara bot code
-  bot.py          commands, search, admin
+  bot.py          entry point (sections/ ko order mein chalata hai)
+  sections/
+    core/         settings, helpers, startup
+    users/        access, language, commands, premium, watchlist
+    admin/        admin panel, tools, file manager
+    search/       search, callbacks
+    discover/     movie info, trending
+    files/        indexing
+    ui/           premium emoji
+  poster.py, post_buttons.py, episodes.py   channel posts
   storage.py      MongoDB / SQLite
   moviedb.py      movie info aur posters
   trendlists.py   trending lists
